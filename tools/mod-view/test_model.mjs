@@ -1075,7 +1075,7 @@ const SECTIONED = (type) => { const k = M.recordKey({ type }, PKG); return k !==
 
 test('MOD_TYPES and SHARED_TYPES: exact lists, no overlap', () => {
   assert.deepEqual([...M.MOD_TYPES].sort(),
-    ['accessibility_detect', 'binder_api', 'dexload_detect', 'file_access', 'net', 'perm_change', 'prop_read', 'proc_exit'].sort());
+    ['accessibility_detect', 'binder_api', 'dexload_detect', 'exfil_detect', 'file_access', 'fileless_detect', 'massdelete_detect', 'net', 'perm_change', 'proc_exit', 'prop', 'prop_read', 'screencapture_detect'].sort());
   assert.deepEqual([...M.SHARED_TYPES].sort(), ['execve', 'spawn']);
   assert.deepEqual(M.MOD_TYPES.filter((t) => M.SHARED_TYPES.includes(t)), []);
   for (const t of ['syscall', 'call', 'lib', 'coverage', 'lab_mark', 'net_summary', 'binder_api_summary']) {
@@ -1092,7 +1092,7 @@ test('every fixture record type that maps to a section is in exactly one of MOD_
     if (!SECTIONED(t)) continue;
     assert.equal(M.MOD_TYPES.includes(t) + M.SHARED_TYPES.includes(t), 1, t);
   }
-  for (const t of [...M.MOD_TYPES, ...M.SHARED_TYPES]) assert.ok(SECTIONED(t), t + ' maps to a section');
+  for (const t of M.SHARED_TYPES) assert.ok(SECTIONED(t), t + ' maps to a section');
 });
 
 // ---- no-profile notice
@@ -1106,4 +1106,19 @@ test('buildView says so when the profile is missing, null or empty; not for a re
   assert.equal(M.buildView({ ...base, profile }).profileNotice, null);
   // the page's own copy of a real profile is cut to the run's keys: still a profile
   assert.equal(M.buildView({ ...base, profile: { version: 1, apps: [null, null], min_apps: 1, keys: {} } }).profileNotice, null);
+});
+
+test('every record type the mod emitters write is in MOD_TYPES or SHARED_TYPES', (t) => {
+  const root = path.join(here, '..', '..', 'src');
+  let emit, schema;
+  try {
+    emit = readFileSync(path.join(root, 'modules', 'mod_emit.c'), 'utf8');
+    schema = readFileSync(path.join(root, 'common', 'trace_schema.c'), 'utf8');
+  } catch (e) { t.skip('emitter sources not found'); return; }
+  const names = {};
+  for (const m of schema.matchAll(/case\s+(TRACE_\w+)\s*:\s*return\s+"(\w+)"/g)) names[m[1]] = m[2];
+  const emitted = new Set([...emit.matchAll(/trace_type_name\((TRACE_\w+)\)/g)].map((m) => names[m[1]]));
+  assert.ok(emitted.size >= 12 && !emitted.has(undefined), [...emitted].join());
+  for (const ty of emitted) assert.ok(M.MOD_TYPES.includes(ty) || M.SHARED_TYPES.includes(ty), ty);
+  for (const ty of ['prop_read', 'exfil_detect', 'fileless_detect', 'massdelete_detect', 'screencapture_detect', 'prop']) assert.ok(M.MOD_TYPES.includes(ty), ty);
 });

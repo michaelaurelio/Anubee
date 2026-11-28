@@ -118,10 +118,13 @@ var AnubeeModView = (function () {
     return { permissions: perms };
   }
 
-  // Record types only mod analyzers emit (every type recordKey routes to a
-  // section, minus the shared ones). A run holding any of them is a mod run.
-  var MOD_TYPES = ['binder_api', 'perm_change', 'net', 'file_access', 'accessibility_detect', 'dexload_detect', 'proc_exit', 'prop_read'];
-  // Mapped to a section too, but other engines emit them as well.
+  // Record types only mod analyzers emit (every type src/modules/mod_emit.c
+  // writes, minus SHARED_TYPES), so a host can tell any mod run, even one from a
+  // single analyzer, from other traces. Detection, not rendering: not all of
+  // them map to a view section. 'prop_read' is the name the model maps.
+  var MOD_TYPES = ['binder_api', 'perm_change', 'net', 'file_access', 'accessibility_detect', 'dexload_detect', 'proc_exit', 'prop', 'prop_read',
+    'exfil_detect', 'fileless_detect', 'massdelete_detect', 'screencapture_detect'];
+  // Mod analyzers emit these too, but so do other engines.
   var SHARED_TYPES = ['execve', 'spawn'];
 
   function inferPackage(records) {

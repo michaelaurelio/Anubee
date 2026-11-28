@@ -647,7 +647,7 @@ is in DOCUMENTATION.md and the referenced specs.
   - the model maps `prop_read` records to the property section, but the
     prop-read analyzer's live records are typed `prop` (only its summary says
     `prop_read_summary`), so live property reads fall into a generic section
-    and `prop_read` is in `MOD_TYPES` while `prop` is not; settle which name is
+    and `MOD_TYPES` lists both names; settle which name is
     right and align the model, the Python twin and `MOD_TYPES`;
   - every `file_access` step reads "Looked at a file outside its own folder";
     the per-category wording ("Probes for a debugger", ...) is not built yet

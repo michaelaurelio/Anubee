@@ -2143,7 +2143,7 @@ flowchart LR
   both); the synthetic fixtures and their expected JSON in `tools/mod-view/testdata/`
   pin both suites. `AnubeeModView.MOD_TYPES` lists the record types only mod
   analyzers emit, so a host can tell a mod run from other traces; `SHARED_TYPES`
-  lists the section-mapped types other engines emit too (`execve`, `spawn`). A
+  lists the types the mod emitters write that other engines emit too (`execve`, `spawn`). A
   missing profile, or one with neither keys nor baseline apps, makes `buildView`
   return `profileNotice` ("No noise profile: nothing is hidden, so ordinary
   Android activity is shown too.") and the page shows it in the warning style

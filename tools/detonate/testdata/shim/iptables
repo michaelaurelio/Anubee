@@ -7,11 +7,12 @@ bin=$(basename "$0")
 [ -n "$SHIM_LOG" ] && echo "$bin $*" >> "$SHIM_LOG"
 case " $* " in *" $SHIM_FAIL_MATCH "*) [ -n "$SHIM_FAIL_MATCH" ] && exit 1 ;; esac
 table=filter
+if [ "$1" = "-w" ]; then shift; fi
 if [ "$1" = "-t" ]; then table=$2; shift 2; fi
 op=$1; chain=$2; shift 2
 f() { echo "$SHIM_STATE/$bin.$table.$1"; }
 exists() { [ -e "$(f "$1")" ]; }
-[ "$chain" = OUTPUT ] && { exists OUTPUT || : > "$(f OUTPUT)"; }
+case "$chain" in OUTPUT|FORWARD) exists "$chain" || : > "$(f "$chain")" ;; esac
 case "$op" in
 -N) exists "$chain" && exit 1; : > "$(f "$chain")" ;;
 -X) exists "$chain" || exit 1; rm -f "$(f "$chain")" ;;
@@ -35,7 +36,7 @@ case "$op" in
 -S) c="$SHIM_STATE/canned.$bin.$table.$chain"
     if [ -e "$c" ]; then cat "$c"; exit 0; fi
     exists "$chain" || exit 1
-    if [ "$chain" = OUTPUT ]; then echo "-P OUTPUT ACCEPT"; else echo "-N $chain"; fi
+    case "$chain" in OUTPUT|FORWARD) echo "-P $chain ACCEPT" ;; *) echo "-N $chain" ;; esac
     while IFS= read -r line; do echo "-A $chain $line"; done < "$(f "$chain")" ;;
 *) exit 1 ;;
 esac

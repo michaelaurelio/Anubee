@@ -73,8 +73,8 @@ def test_on_covers_all_interfaces_but_lo():
     r = e.net("on")
     log = e.logtext()
     check(r.returncode == 0, f"on exits 0 ({r.stderr})")
-    check("iptables -I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F\n" in log, "v4 filter jump at 1, all but lo")
-    check("ip6tables -I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F6\n" in log, "v6 filter jump at 1, all but lo")
+    check("iptables -w -I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F\n" in log, "v4 filter jump at 1, all but lo")
+    check("ip6tables -w -I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F6\n" in log, "v6 filter jump at 1, all but lo")
     check("-I OUTPUT 1 -o wlan0 -j ANUBEE_LAB_F" not in log, "no Wi-Fi-only filter jump")
     e.close()
 
@@ -84,21 +84,27 @@ def test_on_rule_set_and_order():
     e.net("on")
     f4 = e.rules("iptables", "filter", "ANUBEE_LAB_F")
     check(f4 == [
-        "-o wlan0 -p udp --sport 68 --dport 67 -j RETURN",
-        "-o wlan0 -d 192.168.137.1 -p udp --dport 5300 -j RETURN",
-        "-o wlan0 -d 192.168.137.1 -p tcp -m multiport --dports 8080,8443 -j RETURN",
+        "-d 255.255.255.255/32 -o wlan0 -p udp -m udp --sport 68 --dport 67 -j RETURN",
+        "-d 192.168.137.1/32 -o wlan0 -p udp -m udp --sport 68 --dport 67 -j RETURN",
+        "-d 192.168.137.1/32 -o wlan0 -p udp -m udp --dport 5300 -j RETURN",
+        "-d 192.168.137.1/32 -o wlan0 -p tcp -m multiport --dports 8080,8443 -j RETURN",
         "-p tcp -j REJECT --reject-with tcp-reset",
         "-j DROP"], f"v4 chain content: {f4}")
     check(e.rules("ip6tables", "filter", "ANUBEE_LAB_F6") ==
-          ["-o wlan0 -p icmpv6 -j RETURN", "-j DROP"], "v6 chain content")
+          [f"-o wlan0 -p ipv6-icmp -m icmp6 --icmpv6-type {t} -j RETURN" for t in (133, 135, 136, 143)]
+          + ["-j DROP"], "v6 chain: only RS/NS/NA/MLDv2 on wlan0, then DROP")
+    check(e.rules("iptables", "filter", "ANUBEE_LAB_FWD") == ["-j DROP"] and
+          e.rules("ip6tables", "filter", "ANUBEE_LAB_FWD") == ["-j DROP"], "FWD chains hold only DROP")
+    check(e.rules("iptables", "filter", "FORWARD") == ["-j ANUBEE_LAB_FWD"] and
+          e.rules("ip6tables", "filter", "FORWARD") == ["-j ANUBEE_LAB_FWD"], "FORWARD jumps (v4, v6)")
     check(e.rules("iptables", "nat", "ANUBEE_LAB") == [
-        "-p udp --dport 53 -j DNAT --to-destination 192.168.137.1:5300",
-        "-p tcp --dport 443 -j DNAT --to-destination 192.168.137.1:8443",
+        "-p udp -m udp --dport 53 -j DNAT --to-destination 192.168.137.1:5300",
+        "-p tcp -m tcp --dport 443 -j DNAT --to-destination 192.168.137.1:8443",
         "-p tcp -j DNAT --to-destination 192.168.137.1:8080"], "nat chain content")
     check(e.rules("iptables", "nat", "OUTPUT") == ["-o wlan0 -j ANUBEE_LAB"], "nat jump")
     log = e.logtext().splitlines()
     nat = next(i for i, l in enumerate(log) if "-t nat -I OUTPUT" in l)
-    fj = max(i for i, l in enumerate(log) if "-I OUTPUT 1 ! -o lo" in l)
+    fj = max(i for i, l in enumerate(log) if "-I OUTPUT 1 ! -o lo" in l or "-I FORWARD 1" in l)
     check(fj < nat, "DNAT jump comes only after both filter jumps")
     check(min(i for i, l in enumerate(log) if "DNAT" in l) > fj, "no DNAT rule before filter jumps")
     check("settings put global captive_portal_https_url http://connectivitycheck.gstatic.com/generate_204"
@@ -113,7 +119,7 @@ def test_fakenet_allowed_only_on_wifi():
     rets = [l for b, t, c in (("iptables", "filter", "ANUBEE_LAB_F"),
                               ("ip6tables", "filter", "ANUBEE_LAB_F6"))
             for l in e.rules(b, t, c) if l.endswith("-j RETURN")]
-    check(len(rets) == 4, f"four RETURN rules: {rets}")
+    check(len(rets) == 8, f"eight RETURN rules (4 DHCP/fakenet + 4 ICMPv6): {rets}")
     check(all("-o wlan0" in l for l in rets), f"every RETURN carries -o wlan0: {rets}")
     e.close()
 
@@ -139,7 +145,7 @@ def test_check_fails_when_not_first():
     e.net("on")
     check(e.net("check").returncode == 0, "check passes right after on")
     e.can("iptables", "filter", "OUTPUT",
-          "-P OUTPUT ACCEPT\n-A OUTPUT -p tcp -j ACCEPT\n-A OUTPUT ! -o lo -j ANUBEE_LAB_F\n")
+          "-P OUTPUT ACCEPT\n-A OUTPUT -p tcp -j ACCEPT\n-A OUTPUT ! -o lo -j ANUBEE_LAB_F\n-A OUTPUT ! -o lo -j ANUBEE_LAB_F6\n")
     check(e.net("check").returncode == 1, "jump second -> exit 1")
     e.close()
     e = Env()
@@ -160,7 +166,7 @@ def test_on_is_idempotent_single_jump():
     check(e.rules("iptables", "filter", "OUTPUT").count("! -o lo -j ANUBEE_LAB_F") == 1, "exactly one v4 jump")
     check(e.rules("ip6tables", "filter", "OUTPUT").count("! -o lo -j ANUBEE_LAB_F6") == 1, "exactly one v6 jump")
     check(e.rules("iptables", "nat", "OUTPUT").count("-o wlan0 -j ANUBEE_LAB") == 1, "exactly one nat jump")
-    check(len(e.rules("iptables", "filter", "ANUBEE_LAB_F")) == 5, "chain not duplicated on re-run")
+    check(len(e.rules("iptables", "filter", "ANUBEE_LAB_F")) == 6, "chain not duplicated on re-run")
     check(len(e.rules("iptables", "nat", "ANUBEE_LAB")) == 3, "nat chain not duplicated on re-run")
     check(e.net("check").returncode == 0, "check passes after re-runs")
     # a stray extra copy of the jump (e.g. pushed down by someone else) gets cleaned up
@@ -185,15 +191,14 @@ def test_never_unjumped_while_rebuilding():
     first_ins = next(i for i, l in enumerate(log) if "-I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F" in l)
     check(not any(" -D OUTPUT" in l for l in log[:first_ins]), "no OUTPUT jump deleted before the new one is inserted")
     # chain content: guard DROP inserted first, chain flush never used on filter chains
-    check(not any(l.startswith("iptables -F ANUBEE_LAB_F") or l.startswith("ip6tables -F ANUBEE_LAB_F6")
-                  for l in log), "filter chains never flushed (guard + refill instead)")
+    check(not any(" -F ANUBEE_LAB_F" in l for l in log), "filter chains never flushed (guard + refill instead)")
     e.close()
 
 
 def test_fails_when_iptables_missing():
     with tempfile.TemporaryDirectory() as bindir:
         for tool in ("sh", "sed", "grep", "tr", "tail", "cut", "rm", "touch", "mkdir", "cat",
-                     "date", "head", "wc", "dirname", "basename"):
+                     "date", "head", "wc", "dirname", "basename", "sleep", "kill"):
             p = shutil.which(tool)
             if p:
                 os.symlink(p, os.path.join(bindir, tool))
@@ -207,9 +212,10 @@ def test_fails_when_iptables_missing():
 
 
 def test_on_fails_when_a_rule_fails():
-    for needle, what in (("-j DNAT", "nat"), ("--reject-with", "v4 filter"), ("icmpv6", "v6 filter")):
+    for needle, what in (("DNAT", "nat"), ("--reject-with", "v4 filter"), ("133", "v6 filter"),
+                         ("ANUBEE_LAB_FWD", "forward")):
         e = Env()
-        r = e.net("on", SHIM_FAIL_MATCH=needle.split()[-1])
+        r = e.net("on", SHIM_FAIL_MATCH=needle)
         check(r.returncode != 0, f"{what} rule failure -> non-zero")
         check("FAILED" in r.stderr and r.stdout == "", f"{what}: reports failure, prints no status ({r.stdout!r})")
         e.close()
@@ -264,6 +270,185 @@ def test_watchdog_reapplies_when_broken():
     boot(e, SHIM_FAIL_MATCH="DNAT")
     check("FAILED" in open(os.path.join(e.dir, "watchdog.log")).read(), "failed reapply is logged as failed")
     e.close()
+
+
+def pristine(e):
+    e.net("on")
+    check(e.net("check").returncode == 0, "pristine jail passes check")
+
+
+def tamper(e, binary, table, chain, lines):
+    with open(os.path.join(e.state, f"{binary}.{table}.{chain}"), "w") as f:
+        f.write("".join(l + "\n" for l in lines))
+
+
+def test_icmpv6_only_nd_and_mld_on_wifi():
+    e = Env()
+    e.net("on")
+    f6 = e.rules("ip6tables", "filter", "ANUBEE_LAB_F6")
+    check(all("--icmpv6-type" in l and "-o wlan0" in l for l in f6 if l.endswith("RETURN")),
+          f"every v6 RETURN is typed and on wlan0: {f6}")
+    types = sorted(l.split("--icmpv6-type ")[1].split()[0] for l in f6 if "RETURN" in l)
+    check(types == ["133", "135", "136", "143"], f"RS/NS/NA/MLDv2 only: {types}")
+    check(f6[-1] == "-j DROP" and not any(l == "-p icmpv6 -j RETURN" for l in f6), "untyped icmpv6 not allowed")
+    e.close()
+
+
+def test_check_verifies_chain_contents():
+    cases = {
+        "emptied v4 chain": ("iptables", "ANUBEE_LAB_F", lambda r: []),
+        "guard-only v4 chain": ("iptables", "ANUBEE_LAB_F", lambda r: ["-j DROP"]),
+        "RETURN at rule 1": ("iptables", "ANUBEE_LAB_F", lambda r: ["-j RETURN"] + r),
+        "v6 without DROP": ("ip6tables", "ANUBEE_LAB_F6", lambda r: r[:-1]),
+        "v6 emptied": ("ip6tables", "ANUBEE_LAB_F6", lambda r: []),
+        "FWD v4 emptied": ("iptables", "ANUBEE_LAB_FWD", lambda r: []),
+        "FWD v6 with ACCEPT": ("ip6tables", "ANUBEE_LAB_FWD", lambda r: ["-j ACCEPT"] + r),
+    }
+    for what, (b, ch, fn) in cases.items():
+        e = Env()
+        pristine(e)
+        tamper(e, b, "filter", ch, fn(e.rules(b, "filter", ch)))
+        check(e.net("check").returncode == 1, f"check fails: {what}")
+        e.close()
+    # a real iptables adds -m udp, /32 and prints ICMPv6 as 58: normalised, still passes
+    e = Env()
+    pristine(e)
+    out = open(os.path.join(e.state, "iptables.filter.ANUBEE_LAB_F")).read().replace("/32", "").replace(" -m udp", "")
+    e.can("iptables", "filter", "ANUBEE_LAB_F", "-N ANUBEE_LAB_F\n" +
+          "".join("-A ANUBEE_LAB_F " + l + "\n" for l in out.splitlines()))
+    out6 = open(os.path.join(e.state, "ip6tables.filter.ANUBEE_LAB_F6")).read().replace("ipv6-icmp", "58")
+    e.can("ip6tables", "filter", "ANUBEE_LAB_F6", "-N ANUBEE_LAB_F6\n" +
+          "".join("-A ANUBEE_LAB_F6 " + l + "\n" for l in out6.splitlines()))
+    check(e.net("check").returncode == 0, "check tolerates iptables -S normalisation")
+    e.close()
+
+
+def test_check_fails_when_v6_jump_not_first():
+    e = Env()
+    pristine(e)
+    e.can("ip6tables", "filter", "OUTPUT",
+          "-P OUTPUT ACCEPT\n-A OUTPUT -p tcp -j ACCEPT\n-A OUTPUT ! -o lo -j ANUBEE_LAB_F6\n")
+    check(e.net("check").returncode == 1, "v6 jump second -> exit 1")
+    e.close()
+
+
+def test_check_fails_when_forward_jump_missing_or_second():
+    for binary in ("iptables", "ip6tables"):
+        e = Env()
+        pristine(e)
+        tamper(e, binary, "filter", "FORWARD", [])
+        check(e.net("check").returncode == 1, f"{binary}: FORWARD jump missing -> 1")
+        tamper(e, binary, "filter", "FORWARD", ["-j ACCEPT", "-j ANUBEE_LAB_FWD"])
+        check(e.net("check").returncode == 1, f"{binary}: FORWARD jump second -> 1")
+        e.close()
+
+
+def test_every_call_uses_wait_flag():
+    e = Env()
+    e.net("on")
+    e.net("check")
+    e.net("status")
+    e.net("off")
+    calls = [l for l in e.logtext().splitlines() if l.startswith(("iptables ", "ip6tables "))]
+    check(len(calls) > 20, "calls were logged")
+    check(all(l.split()[1] == "-w" for l in calls), f"every call has -w: {[l for l in calls if l.split()[1] != '-w'][:3]}")
+    e.close()
+
+
+def hold_lock(e, pid):
+    os.makedirs(os.path.join(e.dir, "lock"))
+    if pid is not None:
+        with open(os.path.join(e.dir, "lock", "pid"), "w") as f:
+            f.write(str(pid))
+
+
+def test_lock_serialises_on_and_off():
+    e = Env()
+    hold_lock(e, os.getpid())  # live holder
+    r = e.net("on", LAB_LOCK_WAIT="1")
+    check(r.returncode != 0 and "lock" in r.stderr, f"on refuses while lock held: {r.stderr!r}")
+    check(e.logtext() == "", "no iptables call while another holder runs")
+    open(os.path.join(e.dir, "x"), "w").close()
+    r = e.net("off", LAB_LOCK_WAIT="1")
+    check(r.returncode != 0 and not os.path.exists(os.path.join(e.dir, "off")), "off blocked too, flag untouched")
+    check(os.path.exists(os.path.join(e.dir, "lock")), "live holder's lock left alone")
+    e.close()
+
+
+def test_lock_stale_is_broken_and_released():
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    e = Env()
+    hold_lock(e, dead.pid)
+    r = e.net("on", LAB_LOCK_WAIT="1")
+    check(r.returncode == 0 and e.net("check").returncode == 0, f"dead holder's lock broken ({r.stderr!r})")
+    check(not os.path.exists(os.path.join(e.dir, "lock")), "lock released after on")
+    e.net("off")
+    check(not os.path.exists(os.path.join(e.dir, "lock")), "lock released after off")
+    e.close()
+    e = Env()
+    hold_lock(e, None)  # crashed between mkdir and pid write
+    r = e.net("on", LAB_LOCK_WAIT="1")
+    check(r.returncode == 0, "pid-less lock broken after the timeout")
+    e.close()
+    e = Env()
+    hold_lock(e, None)
+    e.net("on", SHIM_FAIL_MATCH="DNAT", LAB_LOCK_WAIT="1")
+    check(not os.path.exists(os.path.join(e.dir, "lock")), "lock released even when on fails")
+    e.close()
+
+
+def test_watchdog_rechecks_flag_under_lock():
+    e = Env()
+    e.net("off")
+    open(e.log, "w").close()
+    r = e.run(os.path.join(e.dir, "lab-net.sh"), "reapply")  # as if the flag appeared after tick's pre-check
+    check(r.returncode == 0 and "-I " not in e.logtext(), "reapply with flag set applies nothing")
+    e.close()
+    e = Env()
+    hold_lock(e, os.getpid())
+    r = boot(e, LAB_LOCK_WAIT="1")
+    check("-I " not in e.logtext(), "watchdog tick does not run while off/on holds the lock")
+    check("FAILED" in open(os.path.join(e.dir, "watchdog.log")).read(), "lock timeout logged")
+    e.close()
+
+
+def test_off_writes_flag_while_holding_lock():
+    e = Env()
+    e.net("on")
+    # a live holder blocks off, so the flag cannot appear outside the lock
+    hold_lock(e, os.getpid())
+    e.net("off", LAB_LOCK_WAIT="1")
+    check(not os.path.exists(os.path.join(e.dir, "off")), "flag not written without the lock")
+    e.close()
+
+
+def test_lab_must_be_strict_dotted_quad():
+    for bad in ("999.1.1.1", "1.2.3", "1.2.3.4.5", "0.0.0.0", "01.2.3.4", "1..2.3", "1.2.3.", ".1.2.3",
+                "256.0.0.1", "a.b.c.d", "1.2.3.4/24"):
+        e = Env(conf=f"LAB={bad}\n")
+        r = e.net("on")
+        check(r.returncode == 1 and e.logtext() == "", f"LAB={bad} refused, nothing applied")
+        e.close()
+    for good in ("10.9.9.1", "255.255.255.254", "192.168.0.10"):
+        e = Env(conf=f"LAB={good}\n")
+        check(e.net("on").returncode == 0, f"LAB={good} accepted")
+        e.close()
+
+
+def test_dhcp_rules_restricted():
+    e = Env()
+    e.net("on")
+    dhcp = [l for l in e.rules("iptables", "filter", "ANUBEE_LAB_F") if "--sport 68" in l]
+    check(len(dhcp) == 2 and sorted(l.split()[1] for l in dhcp) == ["192.168.137.1/32", "255.255.255.255/32"],
+          f"DHCP RETURN only to broadcast and LAB: {dhcp}")
+    e.close()
+
+
+def test_header_documents_limits():
+    txt = open(NET).read().split("\nLAB=")[0]
+    check("AF_PACKET" in txt, "header notes AF_PACKET bypass")
+    check("133/135/136/143" in txt, "header states the ICMPv6 types")
 
 
 def test_sh_syntax():

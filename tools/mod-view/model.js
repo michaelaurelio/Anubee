@@ -644,7 +644,7 @@ var AnubeeModView = (function () {
   }
   function tlds() {
     if (!TLDS && typeof require === 'function') {
-      try { setTlds(require('fs').readFileSync(require('path').join(__dirname, 'tlds.txt'), 'utf8')); } catch (e) { /* none: last label only */ }
+      try { setTlds(require('fs').readFileSync(require('path').join(__dirname, 'tlds.txt'), 'utf8')); } catch (e) { /* none: every hostname dot is bracketed */ }
     }
     return TLDS && TLDS.size ? TLDS : null;   // null: no list, bracket every dot
   }

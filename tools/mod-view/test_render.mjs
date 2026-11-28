@@ -300,7 +300,7 @@ test('Copy raw copies the raw value through the same hook and goes back to its o
   const { el, mk, click } = fakeEnv();
   const got = [];
   M.wireView(el, { copy: (t) => { got.push(t); return Promise.resolve(); } });
-  const c = mk('.cp', { attrs: { 'data-copy': '203.0.113.7' }, text: 'Copy raw' });
+  const c = mk('.cp', { attrs: { 'data-copy': '203.0.113.7', class: 'cp raw' }, text: 'Copy raw' });
   click(c);
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(got, ['203.0.113.7']); assert.equal(c.textContent, 'Copied');
@@ -329,3 +329,20 @@ test('the Select and copy fallback of Copy raw exposes the raw value, then resto
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(picked, ['203.0.113.7', '203.0.113[.]7']);
 });
+
+for (const mode of ['rejecting', 'resolving']) {
+  test(`a second click inside the restore window never sticks a label or the raw value (${mode} copy)`, async () => {
+    const { el, ownerDoc, shadow, mk, click } = fakeEnv();
+    const dd = { textContent: '203.0.113[.]7' };
+    ownerDoc.createRange = () => ({ selectNodeContents() {} });
+    shadow.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    M.wireView(el, { copy: () => (mode === 'rejecting' ? Promise.reject(new Error('no')) : Promise.resolve()) });
+    const raw = mk('.cp', { attrs: { 'data-copy': '203.0.113.7', class: 'cp raw' }, text: 'Copy raw' });
+    const plain = mk('.cp', { attrs: { 'data-copy': '203.0.113[.]7', class: 'cp' }, text: 'Copy' });
+    raw.parentNode = plain.parentNode = { querySelector: () => dd };
+    for (const b of [raw, plain]) { click(b); await new Promise((r) => setImmediate(r)); click(b); await new Promise((r) => setImmediate(r)); }
+    await new Promise((r) => setTimeout(r, 1800));
+    assert.equal(raw.textContent, 'Copy raw'); assert.equal(plain.textContent, 'Copy');
+    assert.equal(dd.textContent, '203.0.113[.]7');
+  });
+}

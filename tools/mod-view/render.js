@@ -135,8 +135,12 @@
       }
       var c = t && t.closest('.cp');
       if (!c) return;
-      var label = c.textContent;
-      var done = function (text) { c.textContent = text; setTimeout(function () { c.textContent = label; }, 1600); };
+      // a click while the previous one is still showing its result is ignored, so the
+      // label and the row's shown value are only ever restored from a clean state
+      if (c.getAttribute('data-busy')) return;
+      c.setAttribute('data-busy', '1');
+      var label = /\braw\b/.test(c.getAttribute('class') || '') ? 'Copy raw' : 'Copy';
+      var done = function (text) { c.textContent = text; setTimeout(function () { c.textContent = label; c.setAttribute('data-busy', ''); }, 1600); };
       var fallback = function () {
         var rn = c.getRootNode ? c.getRootNode() : doc;
         var dd = c.parentNode.querySelector('dd'), sel = (rn.getSelection && rn.getSelection()) || doc.defaultView.getSelection();

@@ -293,6 +293,18 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
 
 ## Minor — cleanups, perf nits, cosmetic, verification
 
+### Run view defanging: known drawbacks — 2026-11-28
+
+- `exfil_detect` record fields are never displayed or read by the view model; an
+  exfil destination is defanged only when it shows up as a URL in another string
+  (the backstop).
+- The TLD list is module-global state: `setTlds` / `input.tlds` persists across
+  `buildView` calls in the same process.
+- A host without a filesystem must pass `input.tlds` (or call `setTlds`), or it
+  gets the safe every-dot form (`cdn[.]example[.]com`).
+- The approved form leaves a harmless prefix such as `www.x.example` in
+  `www.x.example[.]com` auto-linkable in GitHub-flavoured Markdown.
+
 ### Device-test portability — 2026-11-24
 
 Found running the full `make device-test` suite on a second phone

@@ -112,28 +112,34 @@
       '<p class="foot">' + esc(view.footer) + '</p></section>';
   }
 
-  function wireView(el) {
+  // opts (both optional): copy(text) -> Promise, used instead of the page's clipboard;
+  // openLink(url), called for ATT&CK links instead of navigating. el may sit in a shadow root.
+  function wireView(el, opts) {
     var doc = el.ownerDocument;
+    opts = opts || {};
     el.addEventListener('click', function (ev) {
       var t = ev.target.closest ? ev.target : ev.target.parentElement;
+      var a = opts.openLink && t && t.closest('a[href^="https://attack.mitre.org/"]');
+      if (a) { ev.preventDefault(); opts.openLink(a.getAttribute('href')); return; }
       var b = t && t.closest('.evb');
       if (b) {
         var open = b.getAttribute('aria-expanded') === 'true';
         b.setAttribute('aria-expanded', open ? 'false' : 'true');
         b.textContent = open ? 'Evidence' : 'Hide evidence';
-        doc.getElementById(b.getAttribute('aria-controls')).hidden = open;
+        (b.getRootNode ? b.getRootNode() : doc).getElementById(b.getAttribute('aria-controls')).hidden = open;
         return;
       }
       var c = t && t.closest('.cp');
       if (!c) return;
       var done = function (text) { c.textContent = text; setTimeout(function () { c.textContent = 'Copy'; }, 1600); };
       var fallback = function () {
-        var dd = c.parentNode.querySelector('dd'), sel = doc.defaultView.getSelection();
+        var rn = c.getRootNode ? c.getRootNode() : doc;
+        var dd = c.parentNode.querySelector('dd'), sel = (rn.getSelection && rn.getSelection()) || doc.defaultView.getSelection();
         if (dd && sel) { var r = doc.createRange(); r.selectNodeContents(dd); sel.removeAllRanges(); sel.addRange(r); }
         done('Select and copy');
       };
       try {
-        doc.defaultView.navigator.clipboard.writeText(c.getAttribute('data-copy')).then(function () { done('Copied'); }, fallback);
+        (opts.copy ? opts.copy(c.getAttribute('data-copy')) : doc.defaultView.navigator.clipboard.writeText(c.getAttribute('data-copy'))).then(function () { done('Copied'); }, fallback);
       } catch (e) { fallback(); }
     });
   }

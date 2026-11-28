@@ -2126,6 +2126,16 @@ flowchart LR
     B -.planned.-> D["Desktop tab<br/>(same model.js)"]
 ```
 
+- **Embedding.** `render.js` and `view.css` also work inside a shadow root.
+  `AnubeeModView.wireView(root, opts?)` finds each evidence panel through the
+  button's own root, so it works in a document or a shadow root. `opts.copy(text)`
+  (a Promise) replaces the page's clipboard for the Copy buttons ("Copied" on
+  resolve, "Select and copy" on reject), and `opts.openLink(url)` takes clicks on
+  `attack.mitre.org` links instead of letting them navigate. With no `opts` the
+  standalone page behaves as before. In `view.css`, `:host` holds only the actor
+  alias tokens and the body rules; colour tokens and the light/dark choice come
+  from the host page by inheritance. `renderView` output does not change; a
+  wrapper element, if wanted, belongs to the host.
 - **Steps and actors.** Records group into steps (payload, persistence,
   suspected C2, accessibility abuse, file probes, permission changes...). A
   permission change inside a `grant-begin:<k>` … `grant-end:<k>` mark window

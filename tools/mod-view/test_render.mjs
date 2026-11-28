@@ -180,3 +180,95 @@ test('the end row names its source', () => {
   const v = structuredClone(V); v.timeline[v.timeline.length - 1].text = 'Last record';
   assert.ok(M.renderView(v).includes('<div class="labnote">Last record</div>'));
 });
+
+// ---- embedding in a shadow root ----
+// A tiny fake DOM: just enough surface for wireView, no dependencies.
+function fakeEnv({ panelInShadow = true } = {}) {
+  const listeners = {};
+  const panel = { hidden: true };
+  const ownerDoc = { getElementById: () => null, defaultView: { navigator: {}, getSelection: () => null } };
+  const shadow = { ownerDocument: ownerDoc, getElementById: (id) => (panelInShadow && id === 'p1' ? panel : null), getSelection: undefined };
+  const mk = (cls, extra) => {
+    const attrs = { ...(extra.attrs || {}) };
+    const n = {
+      textContent: extra.text || '', parentNode: { querySelector: () => null },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null), setAttribute: (k, v) => { attrs[k] = v; },
+      getRootNode: () => shadow,
+      closest: (sel) => (sel === cls || (sel && sel.startsWith('a[') && cls === 'a') ? n : null),
+    };
+    return n;
+  };
+  const el = { ownerDocument: ownerDoc, addEventListener: (t, f) => { listeners[t] = f; } };
+  const click = (target) => { const ev = { target, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }; listeners.click(ev); return ev; };
+  return { el, shadow, panel, ownerDoc, mk, click };
+}
+
+test('wireView resolves the evidence panel through the button\'s root, so a shadow root works', () => {
+  const { el, panel, mk, click } = fakeEnv();
+  M.wireView(el);
+  const b = mk('.evb', { attrs: { 'aria-expanded': 'false', 'aria-controls': 'p1' } });
+  click(b);
+  assert.equal(panel.hidden, false); assert.equal(b.getAttribute('aria-expanded'), 'true'); assert.equal(b.textContent, 'Hide evidence');
+  click(b);
+  assert.equal(panel.hidden, true); assert.equal(b.getAttribute('aria-expanded'), 'false'); assert.equal(b.textContent, 'Evidence');
+});
+
+test('wireView with a copy hook calls it with the data-copy value and shows Copied', async () => {
+  const { el, mk, click } = fakeEnv();
+  const got = [];
+  M.wireView(el, { copy: (t) => { got.push(t); return Promise.resolve(); } });
+  const c = mk('.cp', { attrs: { 'data-copy': '203.0.113.7' }, text: 'Copy' });
+  click(c);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(got, ['203.0.113.7']); assert.equal(c.textContent, 'Copied');
+});
+
+test('a rejecting copy hook falls back to Select and copy', async () => {
+  const { el, mk, click } = fakeEnv();
+  M.wireView(el, { copy: () => Promise.reject(new Error('no')) });
+  const c = mk('.cp', { attrs: { 'data-copy': 'x' }, text: 'Copy' });
+  click(c);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(c.textContent, 'Select and copy');
+});
+
+test('a throwing copy hook also falls back', () => {
+  const { el, mk, click } = fakeEnv();
+  M.wireView(el, { copy: () => { throw new Error('sync'); } });
+  const c = mk('.cp', { attrs: { 'data-copy': 'x' }, text: 'Copy' });
+  click(c);
+  assert.equal(c.textContent, 'Select and copy');
+});
+
+test('openLink takes ATT&CK links and stops the default navigation', () => {
+  const { el, mk, click } = fakeEnv();
+  const opened = [];
+  M.wireView(el, { openLink: (u) => opened.push(u) });
+  const a = mk('a', { attrs: { href: 'https://attack.mitre.org/techniques/T1417/' } });
+  const ev = click(a);
+  assert.deepEqual(opened, ['https://attack.mitre.org/techniques/T1417/']); assert.equal(ev.defaultPrevented, true);
+});
+
+test('without opts a link click is left alone', () => {
+  const { el, mk, click } = fakeEnv();
+  M.wireView(el);
+  const ev = click(mk('a', { attrs: { href: 'https://attack.mitre.org/techniques/T1417/' } }));
+  assert.equal(ev.defaultPrevented, false);
+});
+
+test('view.css :host carries only alias tokens as var() and non-colour body rules, never colours or theme selection', () => {
+  const hostRules = [...css.matchAll(/(^|\})\s*([^{}@]*:host[^{}]*)\{([^}]*)\}/g)];
+  assert.ok(hostRules.length > 0, 'a :host rule exists');
+  for (const m of hostRules) {
+    assert.ok(!/data-theme|prefers-color-scheme/.test(m[2]), m[2]);
+    assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i.test(m[3]), m[3]);
+  }
+  const hostBody = hostRules.map((m) => m[3]).join(';');
+  const rootBlock = css.match(/^:root\{([^}]*)\}/m)[1];
+  const aliases = [...rootBlock.matchAll(/(--[\w-]+):(var\([^)]*\))/g)];
+  assert.ok(aliases.length >= 3);
+  for (const [, k, v] of aliases) assert.ok(hostBody.includes(`${k}:${v}`), `${k} on :host`);
+  const bodyDecl = css.match(/^body\{([^}]*)\}/m)[1];
+  assert.ok(hostBody.includes(bodyDecl), 'the body rule is mirrored on :host');
+  assert.ok(/^:root:not\(\[data-theme\]\),:root\[data-theme=dark\]\{color-scheme:dark;--surface:#0f0e11/m.test(css), ':root blocks unchanged');
+});

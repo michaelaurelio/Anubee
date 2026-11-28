@@ -211,6 +211,69 @@ def findings(path, prof, pkg=None):
     }
 
 
+# ---- Defanging untrusted network values (same rules and tlds.txt as tools/mod-view/model.js) ----
+# http/https -> hxxp/hxxps; any other scheme's :// -> [://]; in a hostname the dot before the
+# last label is bracketed, plus the dot before an earlier label (not the first) that is a TLD of
+# three or more letters; in an IPv4 address the last dot; IPv6 is left alone. Idempotent.
+_URL_RE = re.compile(r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]*)(?:://|\[://\])([^\s\"'<>]*)")
+_IPV4_ONLY = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
+_tlds = None
+
+
+def _tld_set():
+    global _tlds
+    if _tlds is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view", "tlds.txt")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                _tlds = {l.strip().lower() for l in fh if l.strip() and not l.startswith("#")}
+        except OSError:
+            _tlds = set()
+    return _tlds
+
+
+def _fang_host(h):
+    if h[:1] == "[" or h.count(":") >= 2:
+        return h
+    m = re.match(r"^(.*?)(:\d*)?$", h)
+    name, port = m.group(1), m.group(2) or ""
+    parts = name.split(".")
+    if len(parts) < 2:
+        return h
+    v4 = bool(_IPV4_ONLY.fullmatch(name))
+    tlds = set() if v4 else _tld_set()
+    out = parts[0]
+    for i in range(1, len(parts)):
+        last = i == len(parts) - 1
+        out += ("[.]" if last or (not v4 and len(parts[i]) >= 3 and parts[i].lower() in tlds) else ".") + parts[i]
+    return out + port
+
+
+def _fang_url(m):
+    scheme, rest = m.group(1), m.group(2).replace("[.]", ".")
+    if scheme.lower() == "hxxp" or scheme.lower() == "hxxps":
+        scheme = "http" + scheme[4:]
+    auth, tail = re.match(r"^([^/?#]*)(.*)$", rest, re.S).groups()
+    at = auth.rfind("@")
+    sc = ("hxxp" + ("s" if len(scheme) == 5 else "") + "://") if scheme.lower() in ("http", "https") else scheme + "[://]"
+    return sc + auth[:at + 1] + _fang_host(auth[at + 1:]) + defang_urls(tail)
+
+
+def defang_urls(s):
+    """scheme:// URLs inside free text, defanged in place; the rest untouched."""
+    if s is None or s == "":
+        return s
+    return _URL_RE.sub(_fang_url, str(s))
+
+
+def defang(s):
+    """A network value (host, IP, URL), defanged whole."""
+    if s is None or s == "":
+        return s
+    s = str(s)
+    return defang_urls(s) if _URL_RE.search(s) else _fang_host(s.replace("[.]", "."))
+
+
 def render_text(f, width=110):
     out = [f"findings for {f['package'] or '?'} -- behaviour no baseline app showed "
            f"(profile: {f['profile_apps']} app(s))"]
@@ -223,7 +286,13 @@ def render_text(f, width=110):
             if x["errors"]:
                 err = "  failed: " + ", ".join(f"{e} x{n}" for e, n in sorted(x["errors"].items()))
             t = f"+{x['first_s']:.1f}s" if x["first_s"] is not None else "?"
-            out.append(f"  {t:>8}  x{x['count']:<4} {x['key']}{err}"[:width])
+            key = x["key"]
+            if sec == "net":   # "<proto> <host>": the host is a network value
+                proto, _, host = key.partition(" ")
+                key = f"{proto} {defang(host)}"
+            else:
+                key = defang_urls(key)
+            out.append(f"  {t:>8}  x{x['count']:<4} {key}{defang_urls(err)}"[:width])
     if f["hidden"]:
         parts = ", ".join(f"{s} {h['records']} ({h['keys']} distinct)" for s, h in sorted(f["hidden"].items()))
         out.append(f"hidden as device noise: {parts}")
@@ -375,7 +444,7 @@ def build_html(run_path, profile, marks_text=None, meta=None, badging=None, stat
     data = {"records": records, "pkg": pkg or infer_package(run_path), "marksText": marks_text, "profile": prof,
             "templates": json.loads(read("templates.json")), "meta": meta, "badging": badging,
             "staticApk": static_apk, "hidden": findings(run_path, profile, pkg)["hidden"]}
-    code = read("model.js") + "\n" + read("render.js")
+    code = read("model.js") + "\n" + read("render.js") + "\nAnubeeModView.setTlds(" + _script_json(read("tlds.txt")) + ");"
     if "</script" in code.lower() or "</style" in read("view.css").lower():
         raise ValueError("view code would end its own element")
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"

@@ -93,7 +93,9 @@
   function renderView(view) {
     var iocs = view.iocs.map(function (kv, i) {
       return '<div><dt>' + esc(kv[0]) + '</dt><dd>' + esc(kv[1]) + '</dd>' +
-        '<button type="button" class="cp" data-i="' + i + '" data-copy="' + esc(kv[1]) + '">Copy</button></div>';
+        '<button type="button" class="cp" data-i="' + i + '" data-copy="' + esc(kv[1]) + '">Copy</button>' +
+        // kv[2]: the raw value, present only when the shown one is defanged
+        (kv.length > 2 ? '<button type="button" class="cp raw" data-i="' + i + '" data-copy="' + esc(kv[2]) + '">Copy raw</button>' : '') + '</div>';
     }).join('');
     var other = view.otherHosts && view.otherHosts.length
       ? '<h3 class="other">' + esc(view.otherHostsLabel) + '</h3><ul class="hosts">' +
@@ -133,7 +135,8 @@
       }
       var c = t && t.closest('.cp');
       if (!c) return;
-      var done = function (text) { c.textContent = text; setTimeout(function () { c.textContent = 'Copy'; }, 1600); };
+      var label = c.textContent;
+      var done = function (text) { c.textContent = text; setTimeout(function () { c.textContent = label; }, 1600); };
       var fallback = function () {
         var rn = c.getRootNode ? c.getRootNode() : doc;
         var dd = c.parentNode.querySelector('dd'), sel = (rn.getSelection && rn.getSelection()) || doc.defaultView.getSelection();

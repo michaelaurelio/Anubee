@@ -2136,6 +2136,30 @@ flowchart LR
   alias tokens and the body rules; colour tokens and the light/dark choice come
   from the host page by inheritance. `renderView` output does not change; a
   wrapper element, if wanted, belongs to the host.
+- **Defanged network values.** Anything the sample produced that could become a
+  live link when pasted elsewhere is shown defanged; only the ATT&CK links, the
+  view's own wording, package names and file paths stay as they are.
+  `AnubeeModView.defang(value)` handles a host, IP or URL: `http`/`https` become
+  `hxxp`/`hxxps` (any other scheme's `://` becomes `[://]`), the dot before the
+  last label of a hostname is bracketed (`login.evil[.]com`) together with the dot
+  before an earlier label that is itself a TLD of three or more letters
+  (`www[.]google[.]com`), an IPv4 address gets its last dot bracketed
+  (`203.0.113[.]5:443`), IPv6 is left alone, and defanging twice changes nothing.
+  The TLD list is the IANA snapshot `tools/mod-view/tlds.txt` (header line keeps
+  its version and date); Node reads it next to `model.js`, the HTML report
+  inlines it, and a host without a filesystem passes it as `input.tlds` (or calls
+  `AnubeeModView.setTlds(text)`); without a list only the last label is bracketed.
+  `defangUrls(text)` is the backstop: a `scheme://` URL inside any other
+  sample-derived string (command line, path, property) is defanged in place, and
+  `buildView` applies it to every string it returns. Values from `net` records
+  (the "talks to" endpoint, titles, glance lines, facts, Other hosts contacted,
+  DNS names) are defanged where the model inserts them. An IOC entry is
+  `[label, shown]`, or `[label, shown, raw]` when the shown value is defanged and
+  so differs; the raw value is the only place the raw form survives. The IOC row's
+  Copy button copies the shown (defanged) value and a second "Copy raw" button
+  copies the raw one, through the same `opts.copy` path. `mod_findings.py`'s text
+  report applies the same rules (`defang`, `defang_urls`); both suites read
+  `tools/mod-view/testdata/defang-cases.json`.
 - **Shared parsers, mod-run test, no-profile notice.** `AnubeeModView.parseMeta`
   and `parseBadging` read `meta.txt` and `aapt dump badging` text and return what
   Python's `parse_meta` / `parse_badging` return for the same text (BOM, malformed

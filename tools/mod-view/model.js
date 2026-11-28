@@ -629,6 +629,60 @@ var AnubeeModView = (function () {
     return { start: launch !== null ? launch : first, end: stop !== null ? stop : last, stopped: stop !== null };
   }
 
+  // ---- Defanging untrusted network values ----
+  // Readable form: http/https -> hxxp/hxxps; any other scheme's :// -> [://]; in a
+  // hostname the dot before the last label is bracketed, plus the dot before an
+  // earlier label (not the first) that is itself a TLD of three or more letters;
+  // in an IPv4 address the last dot; IPv6 is left alone. Idempotent: the value is
+  // brought back to its live form first.
+  var TLDS = null;
+  // text: the IANA list (tlds.txt); lines starting with # are comments.
+  function setTlds(text) {
+    TLDS = new Set(String(text).split(/\r?\n/).map(function (l) { return l.trim().toLowerCase(); })
+      .filter(function (l) { return l && l.charAt(0) !== '#'; }));
+  }
+  function tlds() {
+    if (!TLDS && typeof require === 'function') {
+      try { setTlds(require('fs').readFileSync(require('path').join(__dirname, 'tlds.txt'), 'utf8')); } catch (e) { /* none: last label only */ }
+    }
+    return TLDS || new Set();
+  }
+  var URL_RE = /(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]*)(?::\/\/|\[:\/\/\])([^\s"'<>]*)/g;
+  var DOT = '[.]';
+
+  function unfang(s) { return s.split(DOT).join('.'); }
+  // host[:port] -- a hostname, IPv4 or IPv6 (bracketed or bare).
+  function fangHost(h) {
+    if (h.charAt(0) === '[' || (h.match(/:/g) || []).length >= 2) return h;
+    var m = /^(.*?)(:\d*)?$/.exec(h), name = m[1], port = m[2] || '';
+    var parts = name.split('.');
+    if (parts.length < 2) return h;
+    var v4 = IPV4_ONLY.test(name), set = v4 ? null : tlds(), out = parts[0];
+    for (var i = 1; i < parts.length; i++) {
+      var last = i === parts.length - 1;
+      out += (last || (!v4 && parts[i].length >= 3 && set.has(parts[i].toLowerCase())) ? DOT : '.') + parts[i];
+    }
+    return out + port;
+  }
+  function fangUrl(scheme, rest) {
+    scheme = scheme.replace(/^hxxp/i, 'http');
+    var m = /^([^/?#]*)(.*)$/.exec(unfang(rest)), auth = m[1], at = auth.lastIndexOf('@');
+    var sc = /^https?$/i.test(scheme) ? 'hxxp' + (scheme.length === 5 ? 's' : '') + '://' : scheme + '[://]';
+    return sc + auth.slice(0, at + 1) + fangHost(auth.slice(at + 1)) + defangUrls(m[2]);
+  }
+  // scheme:// URLs inside free text (command lines, paths, property values).
+  function defangUrls(s) {
+    if (s === null || s === undefined || s === '') return s;
+    return String(s).replace(URL_RE, function (m, scheme, rest) { return fangUrl(scheme, rest); });
+  }
+  // A network value (host, IP, URL): the whole value is defanged.
+  function defang(s) {
+    if (s === null || s === undefined || s === '') return s;
+    var t = String(s);
+    return new RegExp(URL_RE.source).test(t) ? defangUrls(t) : fangHost(unfang(t));
+  }
+  var IPV4_ONLY = /^\d{1,3}(\.\d{1,3}){3}$/;
+
   var HTTP_SOURCES = { http: 'HTTP', https: 'HTTPS', sni: 'HTTPS' };
   var IPV4 = /^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/;
 
@@ -648,14 +702,14 @@ var AnubeeModView = (function () {
     var d = step.data, W = T.steps.c2_beacon.words;
     var src = present(d.hostSource) ? String(d.hostSource).toLowerCase() : '';
     var web = has(HTTP_SOURCES, src);
-    var host = present(d.host) ? d.host : d.dest;
+    var rawHost = present(d.host) ? d.host : d.dest, host = defang(rawHost);
     var v = {
       proto: web ? HTTP_SOURCES[src] : (present(d.proto) ? String(d.proto).toUpperCase() : null),
       host: host, count: d.count, web: web,
       first: fmtAt(minTs(step.recs), b.start, true), last: fmtAt(d.lastTs, b.start, true),
       connections: plural(d.count, 'connection'), beat: null
     };
-    var ip = IPV4.test(str(host)), fixed = ip ? noLookupBefore(ctx, minTs(step.recs)) : false;
+    var ip = IPV4.test(str(rawHost)), fixed = ip ? noLookupBefore(ctx, minTs(step.recs)) : false;
     v.variant = fixed ? 'ip' : ip ? 'ipOnly' : 'host';
     v.target = fixed ? W.hardcoded : ip ? W.ipAddress : host;
     v.serverAt = ip ? fill(W.serverAtIp, v) : host;
@@ -853,7 +907,7 @@ var AnubeeModView = (function () {
         var why = E.whyText.map(function (x) { return fill(x, vars); }).filter(function (x) { return x !== null; });
         ev1(E.why, why.join(', ') + '. ' + E.whyEnd);
       }
-      net = { endpoint: d.dest, sub: words(tpl.net.sub, vars) };
+      net = { endpoint: defang(d.dest), sub: words(tpl.net.sub, vars) };
       ev1(E.seen, fill(E.seenText, vars));
     } else if (step.template === 'lab_grant' || step.template === 'perm_unattributed') {
       approx = true;
@@ -987,6 +1041,7 @@ var AnubeeModView = (function () {
   // hidden = findings()' hidden counts of the whole run when records was trimmed of noise,
   // pkg = the traced package when the caller knows it (else read from the records).
   function buildView(input) {
+    if (typeof input.tlds === 'string') setTlds(input.tlds);   // hosts without fs (a browser, a bundled app) pass the list in
     var records = input.records || [], T = input.templates, V = T.view;
     var meta = input.meta || {}, profile = input.profile || {};
     var marks = parseMarks(input.marksText);
@@ -1038,10 +1093,13 @@ var AnubeeModView = (function () {
 
     // IOCs: hashes, paths and endpoints only (never the saved copy's device path)
     var iocs = [], seenIoc = new Set(), otherHosts = [];
-    function ioc(label, value) {
+    // An entry is [label, shown], or [label, shown, raw] when the shown form is
+    // defanged and so differs from the raw value (the page's "Copy raw").
+    function ioc(label, value, network) {
       if (!present(label) || !present(value) || seenIoc.has(label + '\u0000' + value)) return;
       seenIoc.add(label + '\u0000' + value);
-      iocs.push([label, String(value)]);
+      var raw = String(value), shown = network ? defang(raw) : defangUrls(raw);
+      iocs.push(shown === raw ? [label, raw] : [label, shown, raw]);
     }
     ioc(V.ioc.sampleSha, meta.sha256);
     ioc(V.ioc.package, pkg);
@@ -1052,11 +1110,11 @@ var AnubeeModView = (function () {
         ioc(words(V.ioc.payloadSha, { file: d.path ? basename(d.path) : null }), d.sha256);
         ioc(d.dropped ? E.path : d.loaded ? E.pathLoaded : E.pathDeleted, d.path);
       }
-      if (s.template === 'c2_beacon') ioc(V.ioc.c2, d.dest);
+      if (s.template === 'c2_beacon') ioc(V.ioc.c2, d.dest, true);
       // contacted, not suspected: listed apart, never as an indicator
-      if (s.template === 'net_contact' && present(d.dest) && otherHosts.indexOf(String(d.dest)) < 0) otherHosts.push(String(d.dest));
+      if (s.template === 'net_contact' && present(d.dest) && otherHosts.indexOf(defang(String(d.dest))) < 0) otherHosts.push(defang(String(d.dest)));
     });
-    steps.lookups.forEach(function (l) { ioc(V.ioc.lookups, l.name); });
+    steps.lookups.forEach(function (l) { ioc(V.ioc.lookups, l.name, true); });
 
     // limits, each from a rule over the records
     var L = V.limits, limits = [];
@@ -1126,19 +1184,34 @@ var AnubeeModView = (function () {
       : nEx ? cap(fill(F.coverageOkExempt, cv)) : nRan === 1 ? F.coverageOkOne : fill(F.coverageOk, cv));
     foot.push(F.attack);
 
-    return {
+    // Backstop: a scheme:// URL in any other sample-derived string is defanged in place.
+    // The IOC list is already defanged by ioc(); its raw slot is the one place a raw value stays.
+    function backstop(x) {
+      if (typeof x === 'string') return defangUrls(x);
+      if (Array.isArray(x)) return x.map(backstop);
+      if (x && typeof x === 'object') {
+        var o = {};
+        Object.keys(x).forEach(function (k) { o[k] = backstop(x[k]); });
+        return o;
+      }
+      return x;
+    }
+
+    var view = backstop({
       kicker: kick.filter(present).join(V.kicker.sep),
       headline: headline,
       glance: glance,
       timeline: timeline,
-      iocs: iocs,
+      iocs: [],
       otherHosts: otherHosts,
       otherHostsLabel: V.otherHosts,
       limits: limits,
       coverageWarning: coverageWarning,
       profileNotice: profileNotice,
       footer: foot.filter(present).join(' ')
-    };
+    });
+    view.iocs = iocs;
+    return view;
   }
 
   return {
@@ -1157,7 +1230,10 @@ var AnubeeModView = (function () {
     respawns: respawns,
     buildSteps: buildSteps,
     describe: describe,
-    buildView: buildView
+    buildView: buildView,
+    defang: defang,
+    setTlds: setTlds,
+    defangUrls: defangUrls
   };
 })();
 

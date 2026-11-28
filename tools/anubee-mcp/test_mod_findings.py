@@ -564,7 +564,8 @@ def main():
         check(order.index("net") < order.index("exec"), "sections ordered by first appearance")
 
         txt = mf.render_text(f)
-        check("203.0.113.5:3434" in txt and "x2" in txt, "text view lists findings with counts")
+        check("203.0.113[.]5:3434" in txt and "203.0.113.5" not in txt and "x2" in txt,
+              "text view lists findings with counts, network values defanged")
         check("hidden as device noise" in txt, "text view says what was hidden")
         check("file-access" in txt and "degraded" in txt, "text view flags degraded coverage")
 
@@ -591,6 +592,14 @@ def main():
         with open(txt[:-4] + ".expected.json") as fh:
             check(got == json.load(fh), f"{os.path.basename(txt)}: parser output equals the JS-pinned JSON")
     check(mf.parse_meta(None) == {} and mf.parse_badging(None) == {"permissions": []}, "parsers take None")
+
+    # defang: the shared case file the JS tests also read
+    with open(os.path.join(TD, "defang-cases.json"), encoding="utf-8") as fh:
+        for c in json.load(fh):
+            fn = mf.defang if c["fn"] == "defang" else mf.defang_urls
+            check(fn(c["in"]) == c["out"], f"defang case {c['name']!r}: got {fn(c['in'])!r}")
+            check(fn(c["out"]) == c["out"], f"defang case {c['name']!r} is idempotent")
+    check(mf.defang(None) is None, "defang passes None through")
 
     html_tests()
 

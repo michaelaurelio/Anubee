@@ -307,3 +307,25 @@ test('Copy raw copies the raw value through the same hook and goes back to its o
   await new Promise((r) => setTimeout(r, 1700));
   assert.equal(c.textContent, 'Copy raw');
 });
+
+test('the Select and copy fallback of Copy raw exposes the raw value, then restores the shown one', async () => {
+  const { el, ownerDoc, shadow, mk, click } = fakeEnv();
+  const dd = { textContent: '203.0.113[.]7' };
+  const picked = [];
+  ownerDoc.createRange = () => ({ selectNodeContents: (n) => picked.push(n.textContent) });
+  shadow.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+  M.wireView(el, { copy: () => Promise.reject(new Error('no')) });
+  const c = mk('.cp', { attrs: { 'data-copy': '203.0.113.7', class: 'cp raw' }, text: 'Copy raw' });
+  c.parentNode = { querySelector: () => dd };
+  click(c);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(picked, ['203.0.113.7']); assert.equal(c.textContent, 'Select and copy');
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.equal(dd.textContent, '203.0.113[.]7'); assert.equal(c.textContent, 'Copy raw');
+  // the plain Copy fallback still selects the shown value
+  const c2 = mk('.cp', { attrs: { 'data-copy': '203.0.113[.]7', class: 'cp' }, text: 'Copy' });
+  c2.parentNode = { querySelector: () => dd };
+  click(c2);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(picked, ['203.0.113.7', '203.0.113[.]7']);
+});

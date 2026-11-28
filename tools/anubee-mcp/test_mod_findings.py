@@ -600,6 +600,15 @@ def main():
             check(fn(c["in"]) == c["out"], f"defang case {c['name']!r}: got {fn(c['in'])!r}")
             check(fn(c["out"]) == c["out"], f"defang case {c['name']!r} is idempotent")
     check(mf.defang(None) is None, "defang passes None through")
+    # no TLD list (missing file): every hostname dot is bracketed, IPv4 keeps the last dot only
+    saved = (mf._TLDS_PATH, mf._tlds)
+    mf._TLDS_PATH, mf._tlds = os.path.join(TD, "no-such-tlds.txt"), None
+    try:
+        check(mf.defang("cdn.example.com") == "cdn[.]example[.]com", "no TLD list: every dot bracketed")
+        check(mf.defang("203.0.113.5:443") == "203.0.113[.]5:443", "no TLD list: IPv4 last dot only")
+        check(mf.defang(mf.defang("cdn.example.com")) == "cdn[.]example[.]com", "no TLD list: idempotent")
+    finally:
+        mf._TLDS_PATH, mf._tlds = saved
 
     html_tests()
 

@@ -213,23 +213,25 @@ def findings(path, prof, pkg=None):
 
 # ---- Defanging untrusted network values (same rules and tlds.txt as tools/mod-view/model.js) ----
 # http/https -> hxxp/hxxps; any other scheme's :// -> [://]; in a hostname the dot before the
-# last label is bracketed, plus the dot before an earlier label (not the first) that is a TLD of
-# three or more letters; in an IPv4 address the last dot; IPv6 is left alone. Idempotent.
-_URL_RE = re.compile(r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]*)(?:://|\[://\])([^\s\"'<>]*)")
+# last label is bracketed, plus the dot before any earlier label (not the first) that is a TLD;
+# with no TLD list every dot is bracketed; in an IPv4 address the last dot; IPv6 is left alone.
+# Only network schemes (http, https, ftp, ftps, sftp, ws, wss) are URLs. Idempotent.
+_URL_RE = re.compile(r"(?<![A-Za-z0-9+.\-])((?:https?|hxxps?|ftps?|sftp|wss?))(?:://|\[://\])([^\s\"'<>]*)", re.I)
 _IPV4_ONLY = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
+_TLDS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view", "tlds.txt")
 _tlds = None
 
 
 def _tld_set():
+    """The IANA TLD set, or None when the list is missing or empty (then every dot is bracketed)."""
     global _tlds
     if _tlds is None:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view", "tlds.txt")
         try:
-            with open(path, encoding="utf-8") as fh:
+            with open(_TLDS_PATH, encoding="utf-8") as fh:
                 _tlds = {l.strip().lower() for l in fh if l.strip() and not l.startswith("#")}
         except OSError:
             _tlds = set()
-    return _tlds
+    return _tlds or None
 
 
 def _fang_host(h):
@@ -241,11 +243,11 @@ def _fang_host(h):
     if len(parts) < 2:
         return h
     v4 = bool(_IPV4_ONLY.fullmatch(name))
-    tlds = set() if v4 else _tld_set()
+    tlds = None if v4 else _tld_set()
     out = parts[0]
     for i in range(1, len(parts)):
         last = i == len(parts) - 1
-        out += ("[.]" if last or (not v4 and len(parts[i]) >= 3 and parts[i].lower() in tlds) else ".") + parts[i]
+        out += ("[.]" if last or (not v4 and (tlds is None or parts[i].lower() in tlds)) else ".") + parts[i]
     return out + port
 
 

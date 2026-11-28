@@ -140,6 +140,12 @@
       var fallback = function () {
         var rn = c.getRootNode ? c.getRootNode() : doc;
         var dd = c.parentNode.querySelector('dd'), sel = (rn.getSelection && rn.getSelection()) || doc.defaultView.getSelection();
+        // Copy raw: show the raw value in the row while it is there to select
+        if (dd && /\braw\b/.test(c.getAttribute('class') || '')) {
+          var shown = dd.textContent;
+          dd.textContent = c.getAttribute('data-copy');
+          setTimeout(function () { dd.textContent = shown; }, 1600);
+        }
         if (dd && sel) { var r = doc.createRange(); r.selectNodeContents(dd); sel.removeAllRanges(); sel.addRange(r); }
         done('Select and copy');
       };

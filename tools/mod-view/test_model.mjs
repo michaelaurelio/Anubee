@@ -1177,3 +1177,17 @@ test('the TLD list: an input.tlds list is used, and tlds.txt is the IANA snapsho
   assert.equal(M.defang('a.zzz.example.com'), 'a.zzz.example[.]com');
   assert.equal(M.defang('www.google.com'), 'www[.]google[.]com');
 });
+
+test('with no TLD list every dot of a hostname is bracketed; IPv4 keeps the last dot only', async () => {
+  const { mkdtempSync, copyFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(path.join(tmpdir(), 'mv-'));
+  copyFileSync(path.join(here, 'model.js'), path.join(dir, 'model.js'));   // no tlds.txt beside it
+  const N = createRequire(import.meta.url)(path.join(dir, 'model.js'));
+  assert.equal(N.defang('cdn.example.com'), 'cdn[.]example[.]com');
+  assert.equal(N.defang('203.0.113.5:443'), '203.0.113[.]5:443');
+  assert.equal(N.defang('https://a.b.example.com/x.y'), 'hxxps://a[.]b[.]example[.]com/x.y');
+  assert.equal(N.defang(N.defang('cdn.example.com')), 'cdn[.]example[.]com');
+  N.setTlds('com\n');
+  assert.equal(N.defang('cdn.example.com'), 'cdn.example[.]com');
+});

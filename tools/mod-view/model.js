@@ -631,10 +631,11 @@ var AnubeeModView = (function () {
 
   // ---- Defanging untrusted network values ----
   // Readable form: http/https -> hxxp/hxxps; any other scheme's :// -> [://]; in a
-  // hostname the dot before the last label is bracketed, plus the dot before an
-  // earlier label (not the first) that is itself a TLD of three or more letters;
-  // in an IPv4 address the last dot; IPv6 is left alone. Idempotent: the value is
-  // brought back to its live form first.
+  // hostname the dot before the last label is bracketed, plus the dot before any
+  // earlier label (not the first) that is itself a TLD; with no TLD list loaded
+  // every dot is bracketed; in an IPv4 address the last dot; IPv6 is left alone.
+  // Only network schemes (http, https, ftp, ftps, sftp, ws, wss) are URLs here.
+  // Idempotent: the value is brought back to its live form first.
   var TLDS = null;
   // text: the IANA list (tlds.txt); lines starting with # are comments.
   function setTlds(text) {
@@ -645,9 +646,9 @@ var AnubeeModView = (function () {
     if (!TLDS && typeof require === 'function') {
       try { setTlds(require('fs').readFileSync(require('path').join(__dirname, 'tlds.txt'), 'utf8')); } catch (e) { /* none: last label only */ }
     }
-    return TLDS || new Set();
+    return TLDS && TLDS.size ? TLDS : null;   // null: no list, bracket every dot
   }
-  var URL_RE = /(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]*)(?::\/\/|\[:\/\/\])([^\s"'<>]*)/g;
+  var URL_RE = /(?<![A-Za-z0-9+.\-])((?:https?|hxxps?|ftps?|sftp|wss?))(?::\/\/|\[:\/\/\])([^\s"'<>]*)/gi;
   var DOT = '[.]';
 
   function unfang(s) { return s.split(DOT).join('.'); }
@@ -660,7 +661,7 @@ var AnubeeModView = (function () {
     var v4 = IPV4_ONLY.test(name), set = v4 ? null : tlds(), out = parts[0];
     for (var i = 1; i < parts.length; i++) {
       var last = i === parts.length - 1;
-      out += (last || (!v4 && parts[i].length >= 3 && set.has(parts[i].toLowerCase())) ? DOT : '.') + parts[i];
+      out += (last || (!v4 && (!set || set.has(parts[i].toLowerCase()))) ? DOT : '.') + parts[i];
     }
     return out + port;
   }
@@ -679,7 +680,7 @@ var AnubeeModView = (function () {
   function defang(s) {
     if (s === null || s === undefined || s === '') return s;
     var t = String(s);
-    return new RegExp(URL_RE.source).test(t) ? defangUrls(t) : fangHost(unfang(t));
+    return new RegExp(URL_RE.source, 'i').test(t) ? defangUrls(t) : fangHost(unfang(t));
   }
   var IPV4_ONLY = /^\d{1,3}(\.\d{1,3}){3}$/;
 

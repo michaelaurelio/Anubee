@@ -2140,15 +2140,19 @@ flowchart LR
   live link when pasted elsewhere is shown defanged; only the ATT&CK links, the
   view's own wording, package names and file paths stay as they are.
   `AnubeeModView.defang(value)` handles a host, IP or URL: `http`/`https` become
-  `hxxp`/`hxxps` (any other scheme's `://` becomes `[://]`), the dot before the
-  last label of a hostname is bracketed (`login.evil[.]com`) together with the dot
-  before an earlier label that is itself a TLD of three or more letters
-  (`www[.]google[.]com`), an IPv4 address gets its last dot bracketed
+  `hxxp`/`hxxps` (ftp, ftps, sftp, ws and wss keep their name and get `[://]`;
+  other schemes such as `content://` or `file://` are not URLs here and stay
+  as they are), the dot before the last label of a hostname is bracketed
+  (`login.evil[.]com`) together with the dot before any earlier label that is
+  itself a TLD (`www[.]google[.]com`, `mail.evil[.]co[.]uk`), an IPv4 address gets its last dot bracketed
   (`203.0.113[.]5:443`), IPv6 is left alone, and defanging twice changes nothing.
   The TLD list is the IANA snapshot `tools/mod-view/tlds.txt` (header line keeps
   its version and date); Node reads it next to `model.js`, the HTML report
   inlines it, and a host without a filesystem passes it as `input.tlds` (or calls
-  `AnubeeModView.setTlds(text)`); without a list only the last label is bracketed.
+  `AnubeeModView.setTlds(text)`); with no list every dot of a hostname is
+  bracketed. A Copy raw button whose clipboard write fails shows the raw value
+  in its row for manual selection ("Select and copy"), then restores the
+  defanged one.
   `defangUrls(text)` is the backstop: a `scheme://` URL inside any other
   sample-derived string (command line, path, property) is defanged in place, and
   `buildView` applies it to every string it returns. Values from `net` records

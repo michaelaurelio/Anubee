@@ -26,6 +26,16 @@ def check(cond, msg):
         print(f"  FAIL: {msg}")
 
 
+def test_prop_records_keyed_by_property():
+    # the prop-read analyzer writes type "prop" (trace_type_name(TRACE_PROP)), not "prop_read"
+    from mod_findings import record_key
+    check(record_key({"type": "prop", "op": "get", "name": "ro.debuggable", "value": "0"}, None) == ("prop", "ro.debuggable"),
+          "a live prop record is keyed by its property name")
+    check(record_key({"type": "prop", "name": "ro.secure"}, None) != record_key({"type": "prop", "name": "ro.debuggable"}, None),
+          "different properties are different findings")
+
+
+
 TD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view", "testdata")
 
 
@@ -484,6 +494,7 @@ def final_fix_tests(d, fixture, prof, marks, here):
 
 
 def main():
+    test_prop_records_keyed_by_property()
     with tempfile.TemporaryDirectory() as d:
         b1 = write(d, "b1.jsonl", startup("org.example.benign.one", 100, 1000) + [
             # only one benign app does this: below the default threshold for 2 apps? no --

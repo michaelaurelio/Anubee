@@ -76,7 +76,7 @@ def record_key(r, pkg):
         return ("a11y", f"{r.get('category')} {r.get('method')}")
     if t == "dexload_detect":
         return ("dexload", f"{r.get('stage')} {r.get('kind')} {norm(r.get('path'), pkg)}")
-    if t == "prop_read":
+    if t == "prop":
         return ("prop", str(r.get("name") or r.get("property")))
     if t == "proc_exit":
         return ("proc", f"exit signal {r.get('signal')}")

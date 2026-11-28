@@ -71,7 +71,7 @@ var AnubeeModView = (function () {
     }
     if (t === 'accessibility_detect') return ['a11y', str(r.category) + ' ' + str(r.method)];
     if (t === 'dexload_detect') return ['dexload', str(r.stage) + ' ' + str(r.kind) + ' ' + norm(r.path, pkg)];
-    if (t === 'prop_read') return ['prop', str(or(r.name, r.property))];
+    if (t === 'prop') return ['prop', str(or(r.name, r.property))];
     if (t === 'proc_exit') return ['proc', 'exit signal ' + str(r.signal)];
     if (t === 'spawn') return ['proc', 'spawn'];
     return [t, t];
@@ -121,8 +121,8 @@ var AnubeeModView = (function () {
   // Record types only mod analyzers emit (every type src/modules/mod_emit.c
   // writes, minus SHARED_TYPES), so a host can tell any mod run, even one from a
   // single analyzer, from other traces. Detection, not rendering: not all of
-  // them map to a view section. 'prop_read' is the name the model maps.
-  var MOD_TYPES = ['binder_api', 'perm_change', 'net', 'file_access', 'accessibility_detect', 'dexload_detect', 'proc_exit', 'prop', 'prop_read',
+  // them map to a view section.
+  var MOD_TYPES = ['binder_api', 'perm_change', 'net', 'file_access', 'accessibility_detect', 'dexload_detect', 'proc_exit', 'prop',
     'exfil_detect', 'fileless_detect', 'massdelete_detect', 'screencapture_detect'];
   // Mod analyzers emit these too, but so do other engines.
   var SHARED_TYPES = ['execve', 'spawn'];

@@ -58,7 +58,9 @@ test('norm and recordKey agree with Python on tricky inputs', () => {
   assert.equal(M.recordKey({ type: 'perm_change', change: 'baseline' }, null), null);
   assert.equal(M.recordKey({ type: 'file_access', categories: ['own_app_dir'] }, null), null);
   assert.deepEqual(M.recordKey({ type: 'execve', argv: [], filename: '/system/bin/sh' }, null), ['exec', 'sh']);
-  assert.deepEqual(M.recordKey({ type: 'prop_read' }, null), ['prop', 'None']);
+  assert.deepEqual(M.recordKey({ type: 'prop' }, null), ['prop', 'None']);
+  // the prop-read analyzer's live records are typed 'prop' (trace_type_name(TRACE_PROP))
+  assert.deepEqual(M.recordKey({ type: 'prop', op: 'get', name: 'ro.debuggable', value: '0' }, null), ['prop', 'ro.debuggable']);
 });
 
 test('coverage degraded engines are listed, exempt ones are not', () => {
@@ -1075,7 +1077,7 @@ const SECTIONED = (type) => { const k = M.recordKey({ type }, PKG); return k !==
 
 test('MOD_TYPES and SHARED_TYPES: exact lists, no overlap', () => {
   assert.deepEqual([...M.MOD_TYPES].sort(),
-    ['accessibility_detect', 'binder_api', 'dexload_detect', 'exfil_detect', 'file_access', 'fileless_detect', 'massdelete_detect', 'net', 'perm_change', 'proc_exit', 'prop', 'prop_read', 'screencapture_detect'].sort());
+    ['accessibility_detect', 'binder_api', 'dexload_detect', 'exfil_detect', 'file_access', 'fileless_detect', 'massdelete_detect', 'net', 'perm_change', 'proc_exit', 'prop', 'screencapture_detect'].sort());
   assert.deepEqual([...M.SHARED_TYPES].sort(), ['execve', 'spawn']);
   assert.deepEqual(M.MOD_TYPES.filter((t) => M.SHARED_TYPES.includes(t)), []);
   for (const t of ['syscall', 'call', 'lib', 'coverage', 'lab_mark', 'net_summary', 'binder_api_summary']) {
@@ -1120,7 +1122,7 @@ test('every record type the mod emitters write is in MOD_TYPES or SHARED_TYPES',
   const emitted = new Set([...emit.matchAll(/trace_type_name\((TRACE_\w+)\)/g)].map((m) => names[m[1]]));
   assert.ok(emitted.size >= 12 && !emitted.has(undefined), [...emitted].join());
   for (const ty of emitted) assert.ok(M.MOD_TYPES.includes(ty) || M.SHARED_TYPES.includes(ty), ty);
-  for (const ty of ['prop_read', 'exfil_detect', 'fileless_detect', 'massdelete_detect', 'screencapture_detect', 'prop']) assert.ok(M.MOD_TYPES.includes(ty), ty);
+  for (const ty of ['exfil_detect', 'fileless_detect', 'massdelete_detect', 'screencapture_detect', 'prop']) assert.ok(M.MOD_TYPES.includes(ty), ty);
 });
 
 // ---- defanging untrusted network values ----

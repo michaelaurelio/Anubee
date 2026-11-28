@@ -77,6 +77,53 @@ var AnubeeModView = (function () {
     return [t, t];
   }
 
+  // ---- meta.txt / `aapt dump badging` parsers: the same answers as the Python
+  // parse_meta / parse_badging (tools/anubee-mcp/mod_findings.py), quirks included.
+  // Python's str.strip() and splitlines() know more whitespace/line breaks than
+  // JS's trim() and split(), so both are spelled out.
+  var PY_SPACE = '\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+  var PY_TRIM = new RegExp('^[' + PY_SPACE + ']+|[' + PY_SPACE + ']+$', 'g');
+  function pyStrip(s) { return s.replace(PY_TRIM, ''); }
+  function pyLines(text) {
+    var lines = text.split(/\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]/);
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return lines;
+  }
+  var BADGING_PERM = /^uses-permission(?:-sdk-23)?: name='([^']+)'/;
+
+  function parseMeta(text) {
+    var kv = {};
+    pyLines((text || '').replace(/^\ufeff+/, '')).forEach(function (line) {
+      var i = line.indexOf('=');
+      if (i < 0) return;
+      var k = pyStrip(line.slice(0, i));
+      if (k) kv[k] = pyStrip(line.slice(i + 1));
+    });
+    var meta = {};
+    ['family', 'sha256', 'device', 'started', 'stopped'].forEach(function (k) { if (kv[k]) meta[k] = kv[k]; });
+    if (has(meta, 'family')) {
+      var out = { family: meta.family, familySource: 'MalwareBazaar tag' };
+      Object.keys(meta).forEach(function (k) { if (k !== 'family') out[k] = meta[k]; });
+      meta = out;
+    }
+    return meta;
+  }
+
+  function parseBadging(text) {
+    var perms = [];
+    pyLines(text || '').forEach(function (line) {
+      var m = BADGING_PERM.exec(pyStrip(line));
+      if (m && perms.indexOf(m[1]) < 0) perms.push(m[1]);
+    });
+    return { permissions: perms };
+  }
+
+  // Record types only mod analyzers emit (every type recordKey routes to a
+  // section, minus the shared ones). A run holding any of them is a mod run.
+  var MOD_TYPES = ['binder_api', 'perm_change', 'net', 'file_access', 'accessibility_detect', 'dexload_detect', 'proc_exit', 'prop_read'];
+  // Mapped to a section too, but other engines emit them as well.
+  var SHARED_TYPES = ['execve', 'spawn'];
+
   function inferPackage(records) {
     for (var i = 0; i < records.length; i++) {
       var r = records[i];
@@ -1038,6 +1085,9 @@ var AnubeeModView = (function () {
         limits.push(kills.length === 1 ? fill(L.killOne, { sig: sig }) : fill(L.killMany, { n: String(kills.length), sig: sig }));
       } else if (kills.length) limits.push(fill(L.killMixed, { n: String(kills.length) }));
     }
+    // a missing or empty profile hides nothing; a profile cut to the run's keys still lists its apps
+    var noProfile = !profile || typeof profile !== 'object' || (!Object.keys(profile.keys || {}).length && !(Array.isArray(profile.apps) && profile.apps.length));
+    var profileNotice = noProfile ? V.profileNotice : null;
     var coverageWarning = degraded.length ? fill(V.coverageWarning, { engines: degraded.join(', ') }) : null;
     if (degraded.length) limits.push(fill(L.coverage, { engines: degraded.join(', ') }));
 
@@ -1083,6 +1133,7 @@ var AnubeeModView = (function () {
       otherHostsLabel: V.otherHosts,
       limits: limits,
       coverageWarning: coverageWarning,
+      profileNotice: profileNotice,
       footer: foot.filter(present).join(' ')
     };
   }
@@ -1091,6 +1142,10 @@ var AnubeeModView = (function () {
     PROFILE_VERSION: PROFILE_VERSION,
     norm: norm,
     recordKey: recordKey,
+    parseMeta: parseMeta,
+    parseBadging: parseBadging,
+    MOD_TYPES: MOD_TYPES,
+    SHARED_TYPES: SHARED_TYPES,
     findings: findings,
     inferPackage: inferPackage,
     parseMarks: parseMarks,

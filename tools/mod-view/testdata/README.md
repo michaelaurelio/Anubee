@@ -16,6 +16,11 @@ killed (SIGKILL at +10) and pid 300 appears with no `spawn` record: one respawn,
 the helpers none. Both suites read it (the Python side with `spawn` hidden by the
 profile, to pin that spawn records are always embedded).
 
+`meta-*.txt` and `badging-*.txt` are synthetic meta.txt / badging inputs (BOM,
+CRLF, malformed and duplicate lines, the old `uses-permission:'X'` form, which
+both parsers ignore); each has a `.expected.json` from the Python parsers, and
+both suites check their parser against it.
+
 | When | Records |
 |---|---|
 | +0 | perm baseline snapshot (installed + three permissions), `binder_api` `attachApplication` (the one noise call, in `profile.json`) at +1.0 |

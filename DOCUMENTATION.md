@@ -2136,6 +2136,19 @@ flowchart LR
   alias tokens and the body rules; colour tokens and the light/dark choice come
   from the host page by inheritance. `renderView` output does not change; a
   wrapper element, if wanted, belongs to the host.
+- **Shared parsers, mod-run test, no-profile notice.** `AnubeeModView.parseMeta`
+  and `parseBadging` read `meta.txt` and `aapt dump badging` text and return what
+  Python's `parse_meta` / `parse_badging` return for the same text (BOM, malformed
+  lines and duplicates included; the old `uses-permission:'X'` form is ignored by
+  both); the synthetic fixtures and their expected JSON in `tools/mod-view/testdata/`
+  pin both suites. `AnubeeModView.MOD_TYPES` lists the record types only mod
+  analyzers emit, so a host can tell a mod run from other traces; `SHARED_TYPES`
+  lists the section-mapped types other engines emit too (`execve`, `spawn`). A
+  missing profile, or one with neither keys nor baseline apps, makes `buildView`
+  return `profileNotice` ("No noise profile: nothing is hidden, so ordinary
+  Android activity is shown too.") and the page shows it in the warning style
+  above the timeline; with a real profile the field is `null` and the page is
+  unchanged.
 - **Steps and actors.** Records group into steps (payload, persistence,
   suspected C2, accessibility abuse, file probes, permission changes...). A
   permission change inside a `grant-begin:<k>` … `grant-end:<k>` mark window

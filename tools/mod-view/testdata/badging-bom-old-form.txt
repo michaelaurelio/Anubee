@@ -1,0 +1,4 @@
+﻿uses-permission: name='android.permission.BOM_FIRST'
+uses-permission: name='android.permission.OTHER'
+uses-permission:'android.permission.OLD_FORM'
+uses-permission: name='android.permission.AFTER_OLD'

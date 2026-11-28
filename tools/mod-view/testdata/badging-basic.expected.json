@@ -1,0 +1,7 @@
+{
+  "permissions": [
+    "android.permission.INTERNET",
+    "android.permission.READ_SMS",
+    "android.permission.CAMERA"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "permissions": [
+    "android.permission.OTHER",
+    "android.permission.AFTER_OLD"
+  ]
+}

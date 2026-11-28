@@ -1037,3 +1037,73 @@ test('every counted permission change, revocations included, is in the evidence'
   const rows = o.evidence.filter((e) => e[0] === 'Changes').map((e) => e[1]);
   assert.deepEqual(rows, ['READ_SMS: ignore, now removed', 'SEND_SMS: allow, now removed', 'CAMERA: now allow', 'accessibility: com.example.sample/.Svc, now removed']);
 });
+
+// ---- shared parsers: the Python parse_meta / parse_badging answers, pinned on
+// the same synthetic fixtures (testdata/<name>.expected.json comes from Python).
+import { readdirSync } from 'node:fs';
+const fixtures = (prefix) => readdirSync(path.join(here, 'testdata')).filter((n) => n.startsWith(prefix) && n.endsWith('.txt'));
+
+test('parseMeta equals the Python answer on every meta fixture', () => {
+  const names = fixtures('meta-');
+  assert.ok(names.length >= 3);
+  for (const n of names) {
+    assert.deepEqual(M.parseMeta(data(n)), JSON.parse(data(n.replace(/\.txt$/, '.expected.json'))), n);
+  }
+});
+
+test('parseBadging equals the Python answer on every badging fixture', () => {
+  const names = fixtures('badging-');
+  assert.ok(names.length >= 2);
+  for (const n of names) {
+    assert.deepEqual(M.parseBadging(data(n)), JSON.parse(data(n.replace(/\.txt$/, '.expected.json'))), n);
+  }
+});
+
+test('parsers take null/empty text like Python does', () => {
+  assert.deepEqual(M.parseMeta(null), {});
+  assert.deepEqual(M.parseMeta(''), {});
+  assert.deepEqual(M.parseBadging(null), { permissions: [] });
+  assert.deepEqual(M.parseBadging(''), { permissions: [] });
+});
+
+test('badging: the old uses-permission:\'X\' form is ignored, as the Python parser does today', () => {
+  assert.ok(!M.parseBadging(data('badging-bom-old-form.txt')).permissions.some((p) => /OLD_FORM/.test(p)));
+});
+
+// ---- mod-only record types
+const SECTIONED = (type) => { const k = M.recordKey({ type }, PKG); return k !== null && ['binder', 'file', 'exec', 'net', 'perm', 'a11y', 'dexload', 'prop', 'proc'].includes(k[0]); };
+
+test('MOD_TYPES and SHARED_TYPES: exact lists, no overlap', () => {
+  assert.deepEqual([...M.MOD_TYPES].sort(),
+    ['accessibility_detect', 'binder_api', 'dexload_detect', 'file_access', 'net', 'perm_change', 'prop_read', 'proc_exit'].sort());
+  assert.deepEqual([...M.SHARED_TYPES].sort(), ['execve', 'spawn']);
+  assert.deepEqual(M.MOD_TYPES.filter((t) => M.SHARED_TYPES.includes(t)), []);
+  for (const t of ['syscall', 'call', 'lib', 'coverage', 'lab_mark', 'net_summary', 'binder_api_summary']) {
+    assert.ok(!M.MOD_TYPES.includes(t), t);
+  }
+});
+
+test('every fixture record type that maps to a section is in exactly one of MOD_TYPES / SHARED_TYPES', () => {
+  const types = new Set();
+  for (const n of ['sample-run.jsonl', 'degraded.jsonl', 'fork-helper.jsonl', 'no-marks.jsonl']) {
+    data(n).split('\n').filter(Boolean).forEach((l) => types.add(JSON.parse(l).type));
+  }
+  for (const t of types) {
+    if (!SECTIONED(t)) continue;
+    assert.equal(M.MOD_TYPES.includes(t) + M.SHARED_TYPES.includes(t), 1, t);
+  }
+  for (const t of [...M.MOD_TYPES, ...M.SHARED_TYPES]) assert.ok(SECTIONED(t), t + ' maps to a section');
+});
+
+// ---- no-profile notice
+const noticeText = 'No noise profile: nothing is hidden, so ordinary Android activity is shown too.';
+test('buildView says so when the profile is missing, null or empty; not for a real one', () => {
+  const base = { records, marksText: data('sample-run.marks'), templates: T };
+  assert.equal(T.view.profileNotice, noticeText);
+  for (const p of [null, undefined, {}, { version: 1, apps: [], min_apps: 1, keys: {} }]) {
+    assert.equal(M.buildView({ ...base, profile: p }).profileNotice, noticeText, JSON.stringify(p));
+  }
+  assert.equal(M.buildView({ ...base, profile }).profileNotice, null);
+  // the page's own copy of a real profile is cut to the run's keys: still a profile
+  assert.equal(M.buildView({ ...base, profile: { version: 1, apps: [null, null], min_apps: 1, keys: {} } }).profileNotice, null);
+});

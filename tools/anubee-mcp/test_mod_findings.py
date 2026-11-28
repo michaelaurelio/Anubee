@@ -582,6 +582,16 @@ def main():
     with open(os.path.join(td, "expected-findings.json")) as fh:
         check(stripped == json.load(fh), "findings on the shared fixture equal the JS golden file")
 
+    # parity: meta.txt / badging parsers give the JSON the browser parsers are pinned to
+    import glob
+    for txt in sorted(glob.glob(os.path.join(TD, "meta-*.txt")) + glob.glob(os.path.join(TD, "badging-*.txt"))):
+        with open(txt, encoding="utf-8", newline="") as fh:
+            text = fh.read()
+        got = mf.parse_meta(text) if os.path.basename(txt).startswith("meta-") else mf.parse_badging(text)
+        with open(txt[:-4] + ".expected.json") as fh:
+            check(got == json.load(fh), f"{os.path.basename(txt)}: parser output equals the JS-pinned JSON")
+    check(mf.parse_meta(None) == {} and mf.parse_badging(None) == {"permissions": []}, "parsers take None")
+
     html_tests()
 
     print(f"test_mod_findings: {checks} checks, {failures} failures")

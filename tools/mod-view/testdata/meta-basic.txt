@@ -1,0 +1,6 @@
+family=SampleFam
+sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+device=test-device
+started=2026-01-01T00:00:00Z
+stopped=2026-01-01T00:05:00Z
+note=ignored extra key

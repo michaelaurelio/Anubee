@@ -100,9 +100,11 @@
         view.otherHosts.map(function (h) { return '<li>' + esc(h) + '</li>'; }).join('') + '</ul>' : '';
     var warn = view.coverageWarning
       ? '<div class="warn" role="note"><b>Coverage warning.</b> ' + esc(view.coverageWarning) + '</div>' : '';
+    var note = view.profileNotice
+      ? '<div class="warn" role="note">' + esc(view.profileNotice) + '</div>' : '';
     return '<section class="stage"><div class="in">' +
       '<p class="kicker">' + esc(view.kicker) + '</p><h1>' + esc(view.headline) + '</h1>' +
-      '<div class="wrap"><div class="main">' + warn + '<div class="rail">' + timelineHtml(view.timeline) + '</div></div>' +
+      '<div class="wrap"><div class="main">' + note + warn + '<div class="rail">' + timelineHtml(view.timeline) + '</div></div>' +
       '<aside class="side"><div class="glance"><h2>At a glance</h2><ol>' + glanceHtml(view.glance) + '</ol>' +
       '<div class="key"><span><i style="background:var(--app)"></i>the sample</span><span><i style="background:var(--lab)"></i>the lab (analyst)</span><span><i style="background:var(--net)"></i>the network</span><span><i style="background:var(--muted)"></i>Not attributed</span></div></div>' +
       '<div class="iocs"><h2>Indicators of compromise</h2><dl class="ioc">' + iocs + '</dl>' + other + '</div></aside>' +

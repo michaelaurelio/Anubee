@@ -131,6 +131,7 @@
       "killMixed": "Who sent the {n} kill signals is not recorded.",
       "coverage": "Coverage was degraded for {engines}, so a missing record there proves nothing."
     },
+    "profileNotice": "No noise profile: nothing is hidden, so ordinary Android activity is shown too.",
     "coverageWarning": "Degraded coverage reported by {engines}: some behaviour may be missing from this page.",
     "footer": {
       "declared": "Declared in the app but not granted in this run: {list} ({n} declared in total).",

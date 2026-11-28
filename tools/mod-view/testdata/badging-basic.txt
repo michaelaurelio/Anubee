@@ -1,0 +1,12 @@
+package: name='com.example.sample' versionCode='1'
+sdkVersion:'24'
+uses-permission: name='android.permission.INTERNET'
+  uses-permission: name='android.permission.READ_SMS'  
+uses-permission-sdk-23: name='android.permission.CAMERA'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.INTERNET' maxSdkVersion='28'
+uses-permission-sdk-m: name='android.permission.NOPE'
+uses-permission: name=''
+uses-permission: name='unterminated
+uses-permission: name="double.quoted"
+launchable-activity: name='com.example.sample.Main'

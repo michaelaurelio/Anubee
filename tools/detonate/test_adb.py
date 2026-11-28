@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# Self-asserting tests for anubee_host.adb and the FakeAdb double.
+# Run: python3 tools/detonate/test_adb.py  (no pytest dependency)
+import io
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "testdata"))
+from anubee_host.adb import Adb, sh_quote, phone_cmd  # noqa: E402
+from fakeadb import FakeAdb  # noqa: E402
+
+checks = 0
+failures = 0
+
+
+def check(cond, msg):
+    global checks, failures
+    checks += 1
+    if not cond:
+        failures += 1
+        print(f"  FAIL: {msg}")
+
+
+class Runner:
+    """Records subprocess.run-style calls and replies with a canned result."""
+    def __init__(self, out=b"", rc=0):
+        self.calls, self.out, self.rc = [], out, rc
+
+    def __call__(self, argv, **kw):
+        self.calls.append((argv, kw))
+        if kw.get("stdout") not in (None, subprocess.PIPE) and hasattr(kw["stdout"], "write"):
+            kw["stdout"].write(self.out)
+            return subprocess.CompletedProcess(argv, self.rc, b"", b"")
+        return subprocess.CompletedProcess(argv, self.rc, self.out, b"")
+
+
+def test_forward_quotes_hostile_args():
+    args = ["mod", "triage", "-P", "a'b; rm -rf /", "$(id)"]
+    cmd = phone_cmd(args, anubee="printf '%s\\n'")
+    r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True)
+    check(r.stdout.split("\n")[:-1] == args, f"hostile args survive sh unchanged: {r.stdout!r}")
+    check(sh_quote("") == "''", "empty string is quoted")
+    check(phone_cmd(["a"]).startswith("/data/local/tmp/anubee "), "default anubee path")
+
+
+def test_adb_argv_and_stripping():
+    r = Runner(out=b"a\r\nb\r\n")
+    a = Adb(runner=r)
+    check(a.shell("echo hi") == "a\nb\n", "CRs stripped")
+    argv, kw = r.calls[0]
+    check(argv == ["adb", "shell", "echo hi"], f"shell argv {argv}")
+    check(kw.get("stdin") == subprocess.DEVNULL, "stdin is /dev/null")
+    r = Runner(out=b"x")
+    a = Adb(serial="S1", runner=r)
+    a.su("id -u")
+    argv, _ = r.calls[0]
+    check(argv == ["adb", "-s", "S1", "shell", "su -c " + sh_quote("id -u")], f"su argv {argv}")
+
+
+def test_exec_pull_state():
+    r = Runner(rc=0)
+    a = Adb(runner=r)
+    src = io.BytesIO(b"payload")
+    check(a.exec_in("tar x", src) == 0, "exec_in returns status")
+    argv, kw = r.calls[0]
+    check(argv == ["adb", "exec-in", "tar x"] and kw.get("stdin") is src, f"exec_in {argv}")
+    r = Runner(out=b"data", rc=3)
+    a = Adb(runner=r)
+    sink = io.BytesIO()
+    check(a.exec_out("tar c .", sink) == 3 and sink.getvalue() == b"data", "exec_out streams to sink")
+    r = Runner(rc=0)
+    check(Adb(runner=r).pull("/r", "/tmp/l") is True, "pull ok")
+    check(r.calls[0][0] == ["adb", "pull", "/r", "/tmp/l"], "pull argv")
+    check(Adb(runner=Runner(rc=1)).pull("/r", "/l") is False, "pull failure")
+    check(Adb(runner=Runner(out=b"device\r\n")).state() == "device", "state parsed")
+    check(Adb(runner=Runner(out=b"", rc=1)).state() == "unknown", "state unknown on failure")
+
+
+def test_fakeadb():
+    f = FakeAdb([("su", r"^id", "uid=0\n"), ("pull", r"run\.jsonl", True)])
+    check(f.su("id -u") == "uid=0\n", "scripted su reply")
+    check(f.pull("/d/run.jsonl", "/t/x") is True, "scripted pull reply")
+    check(f.calls == [("su", "id -u"), ("pull", "/d/run.jsonl -> /t/x")], "calls recorded")
+    try:
+        f.shell("whoami")
+        check(False, "unscripted call should raise")
+    except AssertionError as e:
+        check("shell" in str(e) and "whoami" in str(e), "error names the call")
+    f.add("exec_in", r"tar", 0)
+    f.exec_in("tar x", io.BytesIO(b"zz"))
+    check(f.exec_in_data == [b"zz"], "exec_in data captured")
+
+
+def main():
+    test_forward_quotes_hostile_args()
+    test_adb_argv_and_stripping()
+    test_exec_pull_state()
+    test_fakeadb()
+    print(f"test_adb: {checks} checks, {failures} failures")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

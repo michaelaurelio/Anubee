@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# Self-asserting tests for the anubee launcher (cli.main).
+# Run: python3 tools/detonate/test_cli.py  (no pytest dependency)
+import contextlib
+import io
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "testdata"))
+from anubee_host import cli  # noqa: E402
+from anubee_host.adb import phone_cmd  # noqa: E402
+from fakeadb import FakeAdb  # noqa: E402
+
+checks = 0
+failures = 0
+
+
+def check(cond, msg):
+    global checks, failures
+    checks += 1
+    if not cond:
+        failures += 1
+        print(f"  FAIL: {msg}")
+
+
+def run(argv, adb=None):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(argv, adb=adb)
+    return rc, out.getvalue(), err.getvalue()
+
+
+HELP_START = ("run a suspicious app safely on the lab phone and get a timeline page of what it did. "
+              "Runs on your computer and drives anubee mod on the phone over USB.")
+
+
+def test_help_text():
+    rc, out, _ = run(["detonate", "--help"])
+    check(rc == 0 and out.startswith(HELP_START), f"help starts verbatim: {out[:80]!r}")
+
+
+def test_detonate_rejects_bad_sample_word():
+    with tempfile.TemporaryDirectory() as d:
+        cwd = os.getcwd()
+        os.chdir(d)
+        try:
+            rc, out, err = run(["detonate", "foo"])
+        finally:
+            os.chdir(cwd)
+    check(rc == 2, f"bad sample returns 2, got {rc}")
+    check("path or a 64-hex sha256" in out + err, "message explains what a sample is")
+    rc, _, _ = run(["detonate"])
+    check(rc == 2, "missing sample returns 2")
+
+
+def test_reserved_words_route():
+    saved = dict(cli.HANDLERS)
+    try:
+        for w in ["setup", "check", "report", "clean", "relearn"]:
+            seen = []
+            cli.HANDLERS[w] = lambda args, adb, w=w, seen=seen: seen.append((w, args)) or 7
+            rc, _, _ = run([w, "--x"])
+            check(rc == 7 and seen == [(w, ["--x"])], f"{w} routes to its handler")
+            cli.HANDLERS[w] = saved[w]
+    finally:
+        cli.HANDLERS.update(saved)
+
+
+def test_batch_not_yet():
+    rc, out, err = run(["batch"])
+    check(rc == 2 and "batch arrives in a later version" in out + err, "batch is reserved")
+
+
+def test_forward_other_subcommands():
+    args = ["mod", "triage", "-P", "com.example.app"]
+    cmd = phone_cmd(args) + '; echo "__rc=$?"'
+    f = FakeAdb([("su", r"mod", "line1\nline2\n__rc=3\n")])
+    rc, out, _ = run(args, adb=f)
+    check(rc == 3, f"phone exit status returned, got {rc}")
+    check(f.calls == [("su", cmd)], f"one su call with phone_cmd: {f.calls}")
+    check(out == "line1\nline2\n" and "__rc" not in out, f"rc line stripped: {out!r}")
+    f = FakeAdb([("su", r".", "partial output\n")])
+    rc, out, err = run(args, adb=f)
+    check(rc == 255 and "adb" in err, "missing rc marker gives 255 and a message")
+    check("__rc" not in out, "no marker leaks")
+    f = FakeAdb([("su", r".", "ok\n__rc=0\n")])
+    check(run(["syscalls", "-h"], adb=f)[0] == 0, "zero status passes through")
+
+
+def main():
+    test_help_text()
+    test_detonate_rejects_bad_sample_word()
+    test_reserved_words_route()
+    test_batch_not_yet()
+    test_forward_other_subcommands()
+    print(f"test_cli: {checks} checks, {failures} failures")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

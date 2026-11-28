@@ -1,0 +1,3 @@
+# Desktop vendors these byte for byte and its drift test compares them; autocrlf must not touch them.
+tools/mod-view/testdata/* -text
+tools/mod-view/*.txt -text

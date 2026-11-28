@@ -299,6 +299,14 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
   the host's `--font` is a family list. A host whose `--font` is a shorthand
   (size/weight included) must override it. Upstream fix: a view-owned `--mv-font`
   family token that hosts set.
+- The view model has no type guards: a record with a wrong-typed field (for
+  example `argv` as a string, or a non-string `dest` / `path`) throws in
+  `buildView`. Desktop now shows an error message for it; the HTML report would
+  fail to build.
+- The no-profile notice can contradict the hiding when a profile has `keys: {}`
+  and `min_apps` is 0 or null.
+- Defanging ignores Unicode dots (U+3002, U+FF0E, U+FF61), so a host written
+  with one stays unbracketed.
 - `mod_findings.py` `_records` catches only `ValueError`, so a deeply nested
   JSONL line raises `RecursionError` and crashes the CLI instead of being
   skipped as malformed.

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test shim for Android's settings: logs argv to $SHIM_LOG.
+[ -n "$SHIM_LOG" ] && echo "settings $*" >> "$SHIM_LOG"
+exit 0

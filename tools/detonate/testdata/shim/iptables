@@ -1,0 +1,41 @@
+#!/bin/sh
+# Test shim for iptables/ip6tables: a tiny stateful fake. Logs argv to $SHIM_LOG.
+# State lives in $SHIM_STATE (one file per binary/table/chain, one rule per line).
+# A file $SHIM_STATE/canned.<bin>.<table>.<chain> overrides the -S output.
+# SHIM_FAIL_MATCH: if set and the argv contains it, exit 1 (simulated rule failure).
+bin=$(basename "$0")
+[ -n "$SHIM_LOG" ] && echo "$bin $*" >> "$SHIM_LOG"
+case " $* " in *" $SHIM_FAIL_MATCH "*) [ -n "$SHIM_FAIL_MATCH" ] && exit 1 ;; esac
+table=filter
+if [ "$1" = "-t" ]; then table=$2; shift 2; fi
+op=$1; chain=$2; shift 2
+f() { echo "$SHIM_STATE/$bin.$table.$1"; }
+exists() { [ -e "$(f "$1")" ]; }
+[ "$chain" = OUTPUT ] && { exists OUTPUT || : > "$(f OUTPUT)"; }
+case "$op" in
+-N) exists "$chain" && exit 1; : > "$(f "$chain")" ;;
+-X) exists "$chain" || exit 1; rm -f "$(f "$chain")" ;;
+-F) exists "$chain" || exit 1; : > "$(f "$chain")" ;;
+-I) exists "$chain" || exit 1
+    n=$1; shift
+    t=$(mktemp "$SHIM_STATE/tmp.XXXXXX")
+    { head -n $((n - 1)) "$(f "$chain")"; echo "$*"; tail -n +"$n" "$(f "$chain")"; } > "$t"
+    mv "$t" "$(f "$chain")" ;;
+-A) exists "$chain" || exit 1; echo "$*" >> "$(f "$chain")" ;;
+-D) exists "$chain" || exit 1
+    t=$(mktemp "$SHIM_STATE/tmp.XXXXXX")
+    case "$1" in
+    [0-9]*) [ "$1" -le "$(wc -l < "$(f "$chain")")" ] || { rm -f "$t"; exit 1; }
+            sed "$1d" "$(f "$chain")" > "$t" ;;
+    *) grep -qxF -- "$*" "$(f "$chain")" || { rm -f "$t"; exit 1; }
+       awk -v r="$*" '$0==r && !d {d=1; next} {print}' "$(f "$chain")" > "$t" ;;
+    esac
+    mv "$t" "$(f "$chain")" ;;
+-C) exists "$chain" || exit 1; grep -qxF -- "$*" "$(f "$chain")" ;;
+-S) c="$SHIM_STATE/canned.$bin.$table.$chain"
+    if [ -e "$c" ]; then cat "$c"; exit 0; fi
+    exists "$chain" || exit 1
+    if [ "$chain" = OUTPUT ]; then echo "-P OUTPUT ACCEPT"; else echo "-N $chain"; fi
+    while IFS= read -r line; do echo "-A $chain $line"; done < "$(f "$chain")" ;;
+*) exit 1 ;;
+esac

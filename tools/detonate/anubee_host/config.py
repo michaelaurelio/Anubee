@@ -1,6 +1,8 @@
 """Lab config (JSON on disk) and owner-only secret storage."""
 import json
 import os
+import stat
+import sys
 import tempfile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -41,6 +43,9 @@ def load(path=DEFAULT_PATH):
     unknown = sorted(set(data) - known)
     if unknown:
         raise ValueError(f"{p}: unknown key(s): {', '.join(unknown)}")
+    for f in fields(LabConfig):
+        if f.name in data and not isinstance(data[f.name], str):
+            raise ValueError(f"{p}: key {f.name!r} must be a string")
     for k in _PATH_FIELDS:
         if isinstance(data.get(k), str):
             data[k] = os.path.expanduser(data[k])
@@ -55,6 +60,8 @@ def save(cfg, path=DEFAULT_PATH):
         with os.fdopen(fd, "w") as f:
             json.dump(asdict(cfg), f, indent=2, sort_keys=True)
             f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, p)
     except BaseException:
         if os.path.exists(tmp):
@@ -70,12 +77,24 @@ def _secret_path(name, dir):
 
 def store_secret(name, value, dir=LAB_HOME):
     p = _secret_path(name, dir)
-    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    sd = p.parent
+    if sd.is_symlink():
+        raise ValueError(f"secrets dir {sd} is a symlink; refusing")
+    if sd.exists():
+        st = sd.stat()
+        if st.st_uid != os.getuid():
+            raise ValueError(f"secrets dir {sd} is owned by another user; refusing")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.chmod(sd, 0o700)
+    else:
+        sd.mkdir(mode=0o700, parents=True)
     tmp = p.parent / f".{name}.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w") as f:
             f.write(value)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, p)
     except BaseException:
         if os.path.exists(tmp):
@@ -86,6 +105,9 @@ def store_secret(name, value, dir=LAB_HOME):
 
 def read_secret(name, dir=LAB_HOME):
     p = _secret_path(name, dir)
+    if p.parent.is_symlink() or p.is_symlink():
+        print(f"anubee: refusing to read secret {name!r}: symlink in path", file=sys.stderr)
+        return None
     try:
         with open(p) as f:
             v = f.read()

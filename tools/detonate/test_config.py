@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # Self-asserting tests for the lab config + owner-only secrets.
 # Run: python3 tools/detonate/test_config.py  (no pytest dependency)
+import contextlib
+import io
 import json
 import os
 import stat
@@ -86,11 +88,74 @@ def test_secret_mode_0600_and_never_in_repr():
                 check(sec not in str(e), "no secret in error")
 
 
+def test_existing_secrets_dir_hardening():
+    with tempfile.TemporaryDirectory() as d:
+        sd = os.path.join(d, "secrets")
+        os.mkdir(sd)
+        os.chmod(sd, 0o777)
+        config.store_secret("k", "v", dir=d)
+        check(oct(stat.S_IMODE(os.stat(sd).st_mode)) == "0o700", "loose dir tightened to 0700")
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as tgt:
+        os.symlink(tgt, os.path.join(d, "secrets"))
+        try:
+            config.store_secret("k", "TOPSECRET", dir=d)
+            check(False, "symlinked dir accepted")
+        except ValueError as e:
+            check("secrets" in str(e) and "TOPSECRET" not in str(e), "error names dir, not value")
+        check(os.listdir(tgt) == [], "nothing written to link target")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            r = config.read_secret("k", dir=d)
+        check(r is None and err.getvalue() != "", "read refuses symlinked dir with note")
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as tgt:
+        config.store_secret("real", "x", dir=d)
+        with open(os.path.join(tgt, "f"), "w") as f:
+            f.write("LEAK")
+        os.symlink(os.path.join(tgt, "f"), os.path.join(d, "secrets", "ln"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            r = config.read_secret("ln", dir=d)
+        check(r is None and err.getvalue() != "", "read refuses symlinked file with note")
+        check(config.read_secret("real", dir=d) == "x", "regular file still read")
+
+
+def test_load_type_checks():
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "lab.json")
+        for bad in (None, 5, ["a"]):
+            with open(p, "w") as f:
+                json.dump({"ssid": bad}, f)
+            try:
+                config.load(p)
+                check(False, f"{bad!r} accepted")
+            except ValueError as e:
+                check("ssid" in str(e), f"error names key for {bad!r}")
+
+
+def test_fsync_before_replace():
+    calls = []
+    real_fsync, real_replace = os.fsync, os.replace
+    os.fsync = lambda fd: (calls.append("fsync"), real_fsync(fd))[1]
+    os.replace = lambda a, b: (calls.append("replace"), real_replace(a, b))[1]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            config.save(config.LabConfig(), os.path.join(d, "lab.json"))
+            check(calls == ["fsync", "replace"], f"save fsync then replace: {calls}")
+            calls.clear()
+            config.store_secret("k", "v", dir=d)
+            check(calls == ["fsync", "replace"], f"store_secret fsync then replace: {calls}")
+    finally:
+        os.fsync, os.replace = real_fsync, real_replace
+
+
 def main():
     test_defaults_when_missing()
     test_roundtrip()
     test_unknown_keys_rejected()
     test_secret_mode_0600_and_never_in_repr()
+    test_existing_secrets_dir_hardening()
+    test_load_type_checks()
+    test_fsync_before_replace()
     print(f"test_config: {checks} checks, {failures} failures")
     return 1 if failures else 0
 

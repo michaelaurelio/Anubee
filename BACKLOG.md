@@ -293,6 +293,16 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
 
 ## Minor — cleanups, perf nits, cosmetic, verification
 
+### Run view: upstream follow-ups from the Desktop Run tab — 2026-11-29
+
+- `tools/mod-view/view.css` sets `font-family: var(--font)` on `:host` and assumes
+  the host's `--font` is a family list. A host whose `--font` is a shorthand
+  (size/weight included) must override it. Upstream fix: a view-owned `--mv-font`
+  family token that hosts set.
+- `mod_findings.py` `_records` catches only `ValueError`, so a deeply nested
+  JSONL line raises `RecursionError` and crashes the CLI instead of being
+  skipped as malformed.
+
 ### Run view defanging: known drawbacks — 2026-11-28
 
 - `exfil_detect` record fields are never displayed or read by the view model; an
@@ -658,8 +668,8 @@ is in DOCUMENTATION.md and the referenced specs.
   IOCs, and the run's limits. The page embeds only what the view needs and
   loads nothing. Known drawbacks: no live view (post-run only); `execve` and
   `file_access` steps carry no ATT&CK tag yet; the declared-but-not-granted
-  list needs `--badging` input; the Anubee-Desktop tab that reuses the same
-  model is pending; marks are written by hand (`anubee mark`) until the lab
+  list needs `--badging` input; the Anubee-Desktop Run tab that reuses the same
+  model has shipped (it vendors `tools/mod-view/`); marks are written by hand (`anubee mark`) until the lab
   helper (planned) writes them for every lab action. Also open:
   - the model maps `prop_read` records to the property section, but the
     prop-read analyzer's live records are typed `prop` (only its summary says

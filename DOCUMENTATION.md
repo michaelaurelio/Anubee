@@ -2123,9 +2123,12 @@ flowchart LR
     T --> B["model.js buildView:<br/>steps, actors, wording,<br/>IOCs, limits"]
     B --> V["render.js renderView"]
     V --> H["one HTML file"]
-    B -.planned.-> D["Desktop tab<br/>(same model.js)"]
+    B --> D["Anubee Desktop Run tab<br/>(same model.js)"]
 ```
 
+- **Anubee Desktop.** Desktop vendors `tools/mod-view/` byte for byte into its
+  renderer and pins it by Anubee commit and per-file sha256; a drift test there
+  fails if a copy is edited or this directory changes without a re-vendor.
 - **Embedding.** `render.js` and `view.css` also work inside a shadow root.
   `AnubeeModView.wireView(root, opts?)` finds each evidence panel through the
   button's own root, so it works in a document or a shadow root. `opts.copy(text)`

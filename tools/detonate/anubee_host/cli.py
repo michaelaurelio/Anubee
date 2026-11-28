@@ -24,25 +24,25 @@ def _not_yet(name):
 HANDLERS = {w: _not_yet(w) for w in RESERVED}
 
 
+# status marker on its own line; the bare echo guarantees it starts a line even
+# when the command's output has no trailing newline (that one newline is removed again)
+RC_SUFFIX = '; rc=$?; echo; echo "__rc=$rc"'
+
+
 def forward(args, adb) -> int:
     """Run the phone's anubee with args; return its exit status (255 if adb died)."""
-    out = adb.su(phone_cmd(args) + '; echo "__rc=$?"')
-    lines = out.split("\n")
-    rc = None
-    kept = []
-    for i, line in enumerate(lines):
-        m = re.fullmatch(r"__rc=(\d+)", line.strip())
-        if m and all(not l.strip() for l in lines[i + 1:]):
-            rc = int(m.group(1))
-            break
-        kept.append(line)
-    if rc is None:
+    out = adb.su(phone_cmd(args) + RC_SUFFIX)
+    m = None
+    for m in re.finditer(r"(?:^|\n)__rc=(\d+)\n?\s*$", out):
+        pass
+    if m is None:
         sys.stdout.write(out)
         print("anubee: lost the phone (no exit status from adb); is it connected and unlocked?",
               file=sys.stderr)
         return 255
-    sys.stdout.write("\n".join(kept) + ("\n" if kept else ""))
-    return rc
+    body = out[:m.start()]          # the newline before the marker is the echo's, not the command's
+    sys.stdout.write(body)
+    return int(m.group(1))
 
 
 def _detonate(args, adb) -> int:

@@ -5,6 +5,7 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -26,24 +27,29 @@ def check(cond, msg):
 
 class Runner:
     """Records subprocess.run-style calls and replies with a canned result."""
-    def __init__(self, out=b"", rc=0):
-        self.calls, self.out, self.rc = [], out, rc
+    def __init__(self, out=b"", rc=0, err=b""):
+        self.calls, self.out, self.rc, self.err = [], out, rc, err
 
     def __call__(self, argv, **kw):
         self.calls.append((argv, kw))
         if kw.get("stdout") not in (None, subprocess.PIPE) and hasattr(kw["stdout"], "write"):
             kw["stdout"].write(self.out)
-            return subprocess.CompletedProcess(argv, self.rc, b"", b"")
-        return subprocess.CompletedProcess(argv, self.rc, self.out, b"")
+            return subprocess.CompletedProcess(argv, self.rc, None, self.err)
+        return subprocess.CompletedProcess(argv, self.rc, self.out, self.err)
 
 
 def test_forward_quotes_hostile_args():
     args = ["mod", "triage", "-P", "a'b; rm -rf /", "$(id)"]
-    cmd = phone_cmd(args, anubee="printf '%s\\n'")
-    r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True)
+    with tempfile.TemporaryDirectory() as d:
+        exe = os.path.join(d, "my anubee")      # a space: the path is quoted too
+        with open(exe, "w") as f:
+            f.write("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        os.chmod(exe, 0o755)
+        cmd = phone_cmd(args, anubee=exe)
+        r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True)
     check(r.stdout.split("\n")[:-1] == args, f"hostile args survive sh unchanged: {r.stdout!r}")
     check(sh_quote("") == "''", "empty string is quoted")
-    check(phone_cmd(["a"]).startswith("/data/local/tmp/anubee "), "default anubee path")
+    check(phone_cmd(["a"]) == "'/data/local/tmp/anubee' 'a'", f"default path quoted: {phone_cmd(['a'])}")
 
 
 def test_adb_argv_and_stripping():
@@ -79,6 +85,32 @@ def test_exec_pull_state():
     check(Adb(runner=Runner(out=b"", rc=1)).state() == "unknown", "state unknown on failure")
 
 
+def test_exec_stderr_kept_off_the_stream():
+    for meth in ("exec_out", "exec_in"):
+        r = Runner(out=b"DATA", rc=1, err=b"error: closed")
+        a = Adb(runner=r)
+        sink = io.BytesIO()
+        saved, buf = sys.stderr, io.StringIO()
+        sys.stderr = buf
+        try:
+            rc = a.exec_out("tar c", sink) if meth == "exec_out" else a.exec_in("tar x", io.BytesIO(b"z"))
+        finally:
+            sys.stderr = saved
+        kw = r.calls[0][1]
+        check(kw.get("stderr") == subprocess.PIPE, f"{meth}: stderr is a pipe")
+        check(b"error: closed" not in sink.getvalue(), f"{meth}: stderr never reaches the sink")
+        check(rc == 1 and "error: closed" in buf.getvalue(), f"{meth}: nonzero status reports adb's stderr")
+        check("error: closed" in a.last_error, f"{meth}: last_error kept")
+    r = Runner(out=b"ok", rc=0, err=b"warn")
+    buf = io.StringIO()
+    saved, sys.stderr = sys.stderr, buf
+    try:
+        Adb(runner=r).exec_out("x", io.BytesIO())
+    finally:
+        sys.stderr = saved
+    check(buf.getvalue() == "", "no message when status is 0")
+
+
 def test_fakeadb():
     f = FakeAdb([("su", r"^id", "uid=0\n"), ("pull", r"run\.jsonl", True)])
     check(f.su("id -u") == "uid=0\n", "scripted su reply")
@@ -98,6 +130,7 @@ def main():
     test_forward_quotes_hostile_args()
     test_adb_argv_and_stripping()
     test_exec_pull_state()
+    test_exec_stderr_kept_off_the_stream()
     test_fakeadb()
     print(f"test_adb: {checks} checks, {failures} failures")
     return 1 if failures else 0

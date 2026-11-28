@@ -76,8 +76,8 @@ def test_batch_not_yet():
 
 def test_forward_other_subcommands():
     args = ["mod", "triage", "-P", "com.example.app"]
-    cmd = phone_cmd(args) + '; echo "__rc=$?"'
-    f = FakeAdb([("su", r"mod", "line1\nline2\n__rc=3\n")])
+    cmd = phone_cmd(args) + cli.RC_SUFFIX
+    f = FakeAdb([("su", r"mod", "line1\nline2\n\n__rc=3\n")])
     rc, out, _ = run(args, adb=f)
     check(rc == 3, f"phone exit status returned, got {rc}")
     check(f.calls == [("su", cmd)], f"one su call with phone_cmd: {f.calls}")
@@ -86,8 +86,22 @@ def test_forward_other_subcommands():
     rc, out, err = run(args, adb=f)
     check(rc == 255 and "adb" in err, "missing rc marker gives 255 and a message")
     check("__rc" not in out, "no marker leaks")
-    f = FakeAdb([("su", r".", "ok\n__rc=0\n")])
+    f = FakeAdb([("su", r".", "ok\n\n__rc=0\n")])
     check(run(["syscalls", "-h"], adb=f)[0] == 0, "zero status passes through")
+
+
+def test_forward_marker_edge_cases():
+    f = FakeAdb([("su", r".", "noeol\n__rc=0\n")])
+    rc, out, err = run(["mod", "x"], adb=f)
+    check(rc == 0 and out == "noeol" and err == "", f"newline-less output: {rc} {out!r} {err!r}")
+    f = FakeAdb([("su", r".", "a\n\n__rc=4\n")])
+    rc, out, _ = run(["mod", "x"], adb=f)
+    check(rc == 4 and out == "a\n", f"output ending in newline kept exactly: {out!r}")
+    f = FakeAdb([("su", r".", "x\n__rc=0\nmore\n\n__rc=5\n")])
+    rc, out, _ = run(["mod", "x"], adb=f)
+    check(rc == 5 and out == "x\n__rc=0\nmore\n", f"forged mid-output marker loses: {rc} {out!r}")
+    f = FakeAdb([("su", r".", "forged__rc=0")])
+    check(run(["mod", "x"], adb=f)[0] == 255, "marker not at line start is not trusted")
 
 
 def main():
@@ -96,6 +110,7 @@ def main():
     test_reserved_words_route()
     test_batch_not_yet()
     test_forward_other_subcommands()
+    test_forward_marker_edge_cases()
     print(f"test_cli: {checks} checks, {failures} failures")
     return 1 if failures else 0
 

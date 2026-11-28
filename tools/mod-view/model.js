@@ -671,10 +671,17 @@ var AnubeeModView = (function () {
     var sc = /^https?$/i.test(scheme) ? 'hxxp' + (scheme.length === 5 ? 's' : '') + '://' : scheme + '[://]';
     return sc + auth.slice(0, at + 1) + fangHost(auth.slice(at + 1)) + defangUrls(m[2]);
   }
-  // scheme:// URLs inside free text (command lines, paths, property values).
+  // In free text (command lines, paths, property values): scheme:// URLs, www. hosts and
+  // bare IPv4 addresses (optionally :port) are defanged in place. Other bare hostnames
+  // (ping c2.example.com, run.sh, libfoo.so) stay as they are.
+  var WWW_RE = /(?<![A-Za-z0-9_.\-\/])www\.[A-Za-z0-9_\-.\[\]]*[A-Za-z0-9_\]]/gi;
+  var OCTET = '(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])';
+  var IPV4_RE = new RegExp('(?<![A-Za-z0-9_.\\-])(?:' + OCTET + '\\.){3}' + OCTET + '(?::[0-9]+)?(?![A-Za-z0-9_\\-]|\\.[A-Za-z0-9_])', 'g');
   function defangUrls(s) {
     if (s === null || s === undefined || s === '') return s;
-    return String(s).replace(URL_RE, function (m, scheme, rest) { return fangUrl(scheme, rest); });
+    return String(s).replace(URL_RE, function (m, scheme, rest) { return fangUrl(scheme, rest); })
+      .replace(WWW_RE, function (m) { return fangHost(unfang(m)); })
+      .replace(IPV4_RE, function (m) { var i = m.lastIndexOf('.'); return m.slice(0, i) + DOT + m.slice(i + 1); });
   }
   // A network value (host, IP, URL): the whole value is defanged.
   function defang(s) {

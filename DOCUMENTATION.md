@@ -2153,8 +2153,11 @@ flowchart LR
   bracketed. A Copy raw button whose clipboard write fails shows the raw value
   in its row for manual selection ("Select and copy"), then restores the
   defanged one.
-  `defangUrls(text)` is the backstop: a `scheme://` URL inside any other
-  sample-derived string (command line, path, property) is defanged in place, and
+  `defangUrls(text)` is the backstop: in any other sample-derived string
+  (command line, path, property) a `scheme://` URL, a `www.` host and a bare IPv4
+  address (octets 0-255, optional `:port`, last dot bracketed) are defanged in
+  place, while other bare hostnames (`ping c2.example.com`, `run.sh`) stay as
+  they are; and
   `buildView` applies it to every string it returns. Values from `net` records
   (the "talks to" endpoint, titles, glance lines, facts, Other hosts contacted,
   DNS names) are defanged where the model inserts them. An IOC entry is

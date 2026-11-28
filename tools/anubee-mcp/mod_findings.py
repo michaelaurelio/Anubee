@@ -261,11 +261,19 @@ def _fang_url(m):
     return sc + auth[:at + 1] + _fang_host(auth[at + 1:]) + defang_urls(tail)
 
 
+_WWW_RE = re.compile(r"(?<![A-Za-z0-9_.\-/])www\.[A-Za-z0-9_\-.\[\]]*[A-Za-z0-9_\]]", re.I)
+_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+_IPV4_RE = re.compile(r"(?<![A-Za-z0-9_.\-])(?:" + _OCTET + r"\.){3}" + _OCTET + r"(?::[0-9]+)?(?![A-Za-z0-9_\-]|\.[A-Za-z0-9_])")
+
+
 def defang_urls(s):
-    """scheme:// URLs inside free text, defanged in place; the rest untouched."""
+    """Free text: scheme:// URLs, www. hosts and bare IPv4 addresses (optionally :port) are
+    defanged in place; other bare hostnames (ping c2.example.com, run.sh) stay as they are."""
     if s is None or s == "":
         return s
-    return _URL_RE.sub(_fang_url, str(s))
+    s = _URL_RE.sub(_fang_url, str(s))
+    s = _WWW_RE.sub(lambda m: _fang_host(m.group(0).replace("[.]", ".")), s)
+    return _IPV4_RE.sub(lambda m: m.group(0)[:m.group(0).rfind(".")] + "[.]" + m.group(0)[m.group(0).rfind(".") + 1:], s)
 
 
 def defang(s):

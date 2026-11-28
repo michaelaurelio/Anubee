@@ -302,6 +302,11 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
   `buildView` calls in the same process.
 - A host without a filesystem must pass `input.tlds` (or call `setTlds`), or it
   gets the safe every-dot form (`cdn[.]example[.]com`).
+- Bare non-www hostnames in free text (`ping c2.example.com`) stay raw by the
+  partner's choice; Slack or Outlook may auto-link them. Only `scheme://` URLs,
+  `www.` hosts and bare IPv4 addresses are defanged in free text.
+- A dotted version string shaped like an IPv4 (`1.2.3.4`) in free text gets
+  bracketed (`1.2.3[.]4`).
 - The approved form leaves a harmless prefix such as `www.x.example` in
   `www.x.example[.]com` auto-linkable in GitHub-flavoured Markdown.
 

@@ -31,5 +31,22 @@
   {"fn": "backstop", "name": "content URI untouched", "in": "content://sms/x", "out": "content://sms/x"},
   {"fn": "backstop", "name": "file URI untouched", "in": "file:///sdcard/a.txt", "out": "file:///sdcard/a.txt"},
   {"fn": "backstop", "name": "intent URI untouched", "in": "intent://scan/#Intent;scheme=zxing;end", "out": "intent://scan/#Intent;scheme=zxing;end"},
-  {"fn": "backstop", "name": "ws and sftp", "in": "ws://c2.example.net/s sftp://203.0.113.9/f", "out": "ws[://]c2.example[.]net/s sftp[://]203.0.113[.]9/f"}
+  {"fn": "backstop", "name": "ws and sftp", "in": "ws://c2.example.net/s sftp://203.0.113.9/f", "out": "ws[://]c2.example[.]net/s sftp[://]203.0.113[.]9/f"},
+  {"fn": "backstop", "name": "www token in a command", "in": "wget www.evil.example/a", "out": "wget www.evil[.]example/a"},
+  {"fn": "backstop", "name": "www token, uppercase", "in": "WWW.Evil.Example/a", "out": "WWW.Evil[.]Example/a"},
+  {"fn": "backstop", "name": "www token with port", "in": "www.evil.example:8080/x", "out": "www.evil[.]example:8080/x"},
+  {"fn": "backstop", "name": "www token with a TLD label", "in": "go www.google.com now", "out": "go www[.]google[.]com now"},
+  {"fn": "backstop", "name": "bare IPv4 in a command", "in": "nc 203.0.113.5 4444", "out": "nc 203.0.113[.]5 4444"},
+  {"fn": "backstop", "name": "bare IPv4 with port", "in": "203.0.113.5:8080", "out": "203.0.113[.]5:8080"},
+  {"fn": "backstop", "name": "bare IPv4 at a sentence end", "in": "connect to 203.0.113.5.", "out": "connect to 203.0.113[.]5."},
+  {"fn": "backstop", "name": "five-part dotted run untouched", "in": "1.2.3.4.5", "out": "1.2.3.4.5"},
+  {"fn": "backstop", "name": "octet over 255 untouched", "in": "256.1.1.1", "out": "256.1.1.1"},
+  {"fn": "backstop", "name": "IPv4 glued to a word untouched", "in": "build1.2.3.4", "out": "build1.2.3.4"},
+  {"fn": "backstop", "name": "already defanged IPv4 in text", "in": "nc 203.0.113[.]5 4444", "out": "nc 203.0.113[.]5 4444"},
+  {"fn": "backstop", "name": "already defanged www in text", "in": "wget www.evil[.]example/a", "out": "wget www.evil[.]example/a"},
+  {"fn": "backstop", "name": "non-www hostname stays raw", "in": "ping c2.example.com", "out": "ping c2.example.com"},
+  {"fn": "backstop", "name": "component name stays raw", "in": "am start com.example.app/.Main", "out": "am start com.example.app/.Main"},
+  {"fn": "backstop", "name": "file names stay raw", "in": "run.sh libfoo.so drop.zip", "out": "run.sh libfoo.so drop.zip"},
+  {"fn": "backstop", "name": "URL plus bare IPv4 plus www", "in": "curl http://203.0.113.5/x 203.0.113.9 www.evil.example", "out": "curl hxxp://203.0.113[.]5/x 203.0.113[.]9 www.evil[.]example"},
+  {"fn": "backstop", "name": "idempotence of the mixed line", "in": "wget www.evil.example/a; nc 203.0.113.5:4444", "out": "wget www.evil[.]example/a; nc 203.0.113[.]5:4444"}
 ]

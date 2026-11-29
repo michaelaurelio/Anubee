@@ -661,7 +661,7 @@ test:
 	@if command -v python3 >/dev/null 2>&1; then python3 tools/anubee-mcp/test_mod_findings.py; \
 	 else echo "skip: python3 not available for the mod findings test"; fi
 	sh tests/check_argp_errors.sh
-	@if command -v python3 >/dev/null 2>&1; then python3 tools/detonate/test_adb.py && python3 tools/detonate/test_cli.py && python3 tools/detonate/test_config.py && python3 tools/detonate/test_jail.py; \
+	@if command -v python3 >/dev/null 2>&1; then python3 tools/detonate/test_adb.py && python3 tools/detonate/test_cli.py && python3 tools/detonate/test_config.py && python3 tools/detonate/test_fakenet.py && python3 tools/detonate/test_jail.py; \
 	 else echo "skip: python3 not available for the detonate tests"; fi
 	@if command -v node >/dev/null 2>&1; then node --test 'tools/mod-view/test_*.mjs'; \
 	 else echo "skip: node not available for the mod-view tests"; fi

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+# Self-asserting tests for fakenet (fake internet: answers, logs, forwards nothing).
+# Run: python3 tools/detonate/test_fakenet.py  (no pytest dependency)
+import json
+import os
+import random
+import re
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from anubee_host import fakenet  # noqa: E402
+
+checks = 0
+failures = 0
+IP = "192.0.2.1"
+
+
+def check(cond, msg):
+    global checks, failures
+    checks += 1
+    if not cond:
+        failures += 1
+        print(f"  FAIL: {msg}")
+
+
+def query(name, qtype, tid=0x1234, flags=0x0100):
+    q = struct.pack(">HHHHHH", tid, flags, 1, 0, 0, 0)
+    for label in name.split("."):
+        q += bytes([len(label)]) + label.encode()
+    return q + b"\x00" + struct.pack(">HH", qtype, 1)
+
+
+def client_hello(sni):
+    host = sni.encode()
+    sn = struct.pack(">BH", 0, len(host)) + host
+    sn_list = struct.pack(">H", len(sn)) + sn
+    ext = struct.pack(">HH", 0, len(sn_list)) + sn_list
+    exts = struct.pack(">H", len(ext)) + ext
+    body = (b"\x03\x03" + b"\x00" * 32 + b"\x00" + struct.pack(">H", 2) + b"\x13\x01"
+            + b"\x01\x00" + exts)
+    hs = b"\x01" + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x01" + struct.pack(">H", len(hs)) + hs
+
+
+def test_a_query_answers_bind_ip():
+    r = fakenet.dns_answer(query("example.test", 1), IP)
+    tid, flags, qd, an = struct.unpack(">HHHH", r[:8])
+    check(tid == 0x1234 and flags == 0x8180 and qd == 1 and an == 1, "A header")
+    check(r.endswith(socket.inet_aton(IP)), "A answer is bind ip")
+
+
+def test_aaaa_query_empty_answer():
+    r = fakenet.dns_answer(query("example.test", 28), IP)
+    check(len(r) > 12, "AAAA gets a response")
+    check(struct.unpack(">H", r[6:8])[0] == 0, "AAAA has zero answers")
+
+
+def test_truncated_query_no_crash():
+    q = query("example.test", 1)
+    for n in range(len(q)):
+        r = fakenet.dns_answer(q[:n], IP)
+        check(r == b"" or isinstance(r, bytes), f"truncated at {n}")
+    check(fakenet.dns_answer(q[:5], IP) == b"", "short packet -> empty")
+    resp = struct.pack(">H", 1) + struct.pack(">H", 0x8180) + q[4:]
+    check(fakenet.dns_answer(resp, IP) == b"", "a response packet is never answered")
+
+
+def test_sni_parsed():
+    check(fakenet.parse_sni(client_hello("host.example.test")) == "host.example.test", "sni")
+    check(fakenet.parse_sni(b"GET / HTTP/1.1\r\n\r\n") is None, "non-TLS -> None")
+
+
+def test_fuzz_never_raises():
+    rnd = random.Random(1234)
+    seeds = [query("a.b.test", 1), client_hello("x.test"), b""]
+    ok = True
+    for i in range(500):
+        if i % 2:
+            data = bytes(rnd.randrange(256) for _ in range(rnd.randrange(0, 300)))
+        else:
+            s = rnd.choice(seeds)
+            data = s[:rnd.randrange(0, len(s) + 1)]
+            if data and rnd.random() < 0.5:
+                b = bytearray(data)
+                b[rnd.randrange(len(b))] = rnd.randrange(256)
+                data = bytes(b)
+        try:
+            r = fakenet.dns_answer(data, IP)
+            s_ = fakenet.parse_sni(data)
+            ok = ok and isinstance(r, bytes) and (s_ is None or isinstance(s_, str))
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            print(f"  raised on {data!r}: {e!r}")
+    check(ok, "500 fuzz inputs, no exception")
+
+
+def test_log_lines_stay_one_line():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "f.jsonl")
+        fakenet.log(path, "dns", name="a\nb\r\x00\x1b[2Jc d", qtype=1)
+        raw = open(path, "rb").read()
+    check(raw.count(b"\n") == 1 and raw.endswith(b"\n"), "exactly one line")
+    check(b"\r" not in raw and b"\x00" not in raw and b"\x1b" not in raw, "no raw control bytes")
+    rec = json.loads(raw)
+    check(rec["name"].startswith("a\nb") and rec["kind"] == "dns", "round-trips")
+
+
+def test_source_makes_no_outbound_connection():
+    src = open(fakenet.__file__.replace(".pyc", ".py"), encoding="utf-8").read()
+    code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
+    for pat in (r"create_connection", r"\burllib\b", r"http\.client", r"\.connect\(",
+                r"\.connect_ex\(", r"\brequests\b"):
+        check(not re.search(pat, code), f"module must not use {pat}")
+
+
+def test_listens_only_on_bind_ip():
+    bound = []
+
+    class Rec:
+        def __init__(self, addr, handler):
+            bound.append(addr)
+            self.log_path = None
+
+        def serve_forever(self):
+            pass
+
+    old = (fakenet.UDPServer, fakenet.TCPServer)
+    fakenet.UDPServer = fakenet.TCPServer = Rec
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            fakenet.serve(IP, os.path.join(d, "l"), block=False)
+    finally:
+        fakenet.UDPServer, fakenet.TCPServer = old
+    check(len(bound) == 3, f"three listeners, got {bound}")
+    check(all(a[0] == IP for a in bound), f"all bound to bind ip: {bound}")
+    check(sorted(a[1] for a in bound) == [5300, 8080, 8443], "ports 5300/8080/8443")
+    check(not any(a[0] in ("", "0.0.0.0", "::") for a in bound), "never wildcard")
+
+
+def test_live_handlers_log_and_survive_hostile_input():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "l.jsonl")
+        servers = fakenet.serve("127.0.0.1", path, block=False, ports=(0, 0, 0))
+        udp, http, tls = servers
+        try:
+            hp = http.server_address[1]
+            c = socket.create_connection(("127.0.0.1", hp), timeout=5)
+            c.sendall(b"GET /generate_204 HTTP/1.1\r\nHost: ev\x00il\r\nContent-Length: zzz\r\n\r\n")
+            resp = c.recv(200)
+            c.close()
+            check(resp.startswith(b"HTTP/1.1 204"), "204 reply even with bad content-length")
+            c = socket.create_connection(("127.0.0.1", tls.server_address[1]), timeout=5)
+            c.sendall(client_hello("sni.example.test"))
+            c.close()
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            u.settimeout(5)
+            u.sendto(b"\xff\xff\xff", ("127.0.0.1", udp.server_address[1]))
+            u.sendto(query("q.example.test", 1), ("127.0.0.1", udp.server_address[1]))
+            check(u.recv(512).endswith(socket.inet_aton("127.0.0.1")), "dns reply over udp")
+            u.close()
+            for _ in range(50):
+                kinds = [json.loads(l)["kind"] for l in open(path)]
+                if {"http", "tls", "dns"} <= set(kinds):
+                    break
+                time.sleep(0.1)
+            check({"http", "tls", "dns"} <= set(kinds), f"logged kinds {kinds}")
+        finally:
+            for s in servers:
+                s.shutdown()
+                s.server_close()
+
+
+for name, fn in sorted(globals().items()):
+    if name.startswith("test_") and callable(fn):
+        fn()
+
+print(f"{checks - failures}/{checks} checks passed")
+sys.exit(1 if failures else 0)

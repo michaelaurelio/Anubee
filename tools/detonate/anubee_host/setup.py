@@ -2,6 +2,7 @@
 Setup is the only place that joins the phone to the lab Wi-Fi and installs the network jail.
 Every phone action goes through Adb; every host action through an injectable seam."""
 import getpass as getpass_mod
+import hashlib
 import io
 import ipaddress
 import json
@@ -9,7 +10,6 @@ import os
 import re
 import shutil
 import sys
-import tarfile
 import tempfile
 import threading
 import time
@@ -19,7 +19,8 @@ from pathlib import Path
 from . import config, phonestate, profiles
 from .adb import phone_cmd, sh_quote
 from .preflight import check_main
-from .run import PKG_RE, SystemClock, _load_findings, extract_tar
+from .run import (JOIN_TIMEOUT, PKG_RE, SystemClock, _load_findings, collect_run, remove_work_dir,
+                  stop_tracer)
 
 HERE = Path(__file__).resolve().parent
 PHONE_DIR = HERE.parent / "phone"
@@ -36,7 +37,6 @@ RELEARN_SKIP_RE = re.compile(r"settings|dialer|contacts|messag|phone|launcher|te
 RELEARN_APPS = 4
 RELEARN_SECONDS = 90
 START_TRIES = 30
-STOP_TRIES = 60
 START_JOIN = 2
 BOOT_TRIES = 90
 _IF_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -65,6 +65,13 @@ def _push(adb, data: bytes, dest, mode="644"):
                      io.BytesIO(data))
     if rc != 0:
         raise RuntimeError(f"could not write {dest} on the phone: {getattr(adb, 'last_error', '')}")
+
+
+def _drop_stale_cred(adb, who):
+    f = sh_quote(f"{LAB_DIR}/hotspot.cred")
+    if adb.su(f"test -e {f} && echo y || echo n").strip() != "n":
+        print(f"{who}: warning: a leftover hotspot credential file was on the phone; removed", file=sys.stderr)
+    adb.su(f"rm -f {f}")
 
 
 def _join_wifi(adb, ssid, cred):
@@ -106,9 +113,9 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         print("setup: hotspot mode must be windows or router", file=sys.stderr)
         return 1
     try:
-        ipaddress.ip_address(cfg.lab_ip)
+        ipaddress.IPv4Address(cfg.lab_ip)
     except ValueError:
-        print(f"setup: lab_ip {cfg.lab_ip!r} is not an IP address", file=sys.stderr)
+        print(f"setup: lab_ip {cfg.lab_ip!r} is not an IPv4 address", file=sys.stderr)
         return 1
     if not _IF_RE.match(cfg.wifi_if):
         print(f"setup: wifi_if {cfg.wifi_if!r} is not an interface name", file=sys.stderr)
@@ -116,7 +123,9 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
     cfg.ssid, cfg.hotspot_mode = ssid, mode
     config.save(cfg, cfg_path)
     try:
-        # 3. anubee
+        # 3. lab dir (root-only), anubee
+        if adb.su(f"mkdir -p {LAB_DIR} && chmod 700 {LAB_DIR} && echo OK").strip() != "OK":
+            raise RuntimeError(f"could not create {LAB_DIR} on the phone")
         _push(adb, binary.read_bytes(), cfg.anubee_path, "755")
         # 4. jail scripts, lab.conf, boot hook
         _push(adb, (pdir / "lab-net.sh").read_bytes(), f"{LAB_DIR}/lab-net.sh", "755")
@@ -125,6 +134,11 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         _push(adb, f"LAB={cfg.lab_ip}\nIF={cfg.wifi_if}\n".encode(), f"{LAB_DIR}/lab.conf", "600")
         adb.su("mkdir -p /data/adb/service.d")
         _push(adb, boot, HOOK_PATH, "755")
+        # run the watchdog now (detached: su stays attached to its child otherwise)
+        th = threading.Thread(target=lambda: adb.su(
+            f"cd / && setsid sh {LAB_DIR}/lab-net-boot.sh > /dev/null 2>&1 < /dev/null &"), daemon=True)
+        th.start()
+        th.join(START_JOIN)
     except (OSError, RuntimeError) as e:
         print(f"setup: {e}", file=sys.stderr)
         return 1
@@ -133,7 +147,9 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         print("setup: the network jail did not come up (lab-net.sh on/check failed); not joining Wi-Fi",
               file=sys.stderr)
         return 1
-    _say("network jail installed and on")
+    _say("network jail installed and on; the watchdog was started. The root manager must run scripts in "
+         "/data/adb/service.d at boot (enable that in KernelSU/Magisk) or the jail is not re-applied after a reboot")
+    _drop_stale_cred(adb, "setup")
     # 6. no join onto a phone that may hold a sample: verify or take the baseline first
     try:
         baseline = phonestate.load_baseline(cfg.profile_dir)
@@ -198,49 +214,6 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
     return 0
 
 
-# ---- collecting a run off the phone ---------------------------------------------------------
-
-def _collect(adb, cfg, run_dir: Path, tmp: Path, warnings: list) -> bool:
-    """Pull run.jsonl, marks, console.log and the payload tar into run_dir. True only if all arrived."""
-    q, dev = sh_quote, cfg.dev_dir
-    run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(run_dir, 0o700)
-    ok = True
-    for name in ("run.jsonl", "run.jsonl.marks", "console.log"):
-        have = "y" if name == "console.log" else adb.su(f"test -e {q(dev + '/' + name)} && echo y || echo n").strip()
-        if have == "n":
-            continue
-        if have != "y":
-            warnings.append(f"could not tell whether {name} exists")
-            ok = False
-            continue
-        if not adb.pull(f"{dev}/{name}", run_dir / name) and name != "console.log":
-            warnings.append(f"could not pull {name}")
-            ok = False
-    pdir = f"{dev}/run.jsonl.payloads"
-    present = adb.su(f"test -d {q(pdir)} && echo y || echo n").strip()
-    if present == "y":
-        spool = tmp / "payloads.tar"
-        with open(spool, "wb") as sink:
-            rc = adb.exec_out("su -c " + q(f"tar -C {q(pdir)} -cf - ."), sink)
-        if rc != 0:
-            warnings.append(f"payload tar stream failed (status {rc})")
-            return False
-        try:
-            n = extract_tar(spool, run_dir / "payloads")
-        except (tarfile.TarError, ValueError, OSError) as e:
-            warnings.append(f"payload tar rejected: {e}")
-            return False
-        want = adb.su(f"find {q(pdir)} -type f | wc -l").strip()
-        if not want.isdigit() or int(want) != n:
-            warnings.append(f"payloads: {want!r} on the phone, {n} arrived")
-            ok = False
-    elif present != "n":
-        warnings.append(f"could not tell whether payloads exist: {present!r}")
-        return False
-    return ok
-
-
 # ---- relearn --------------------------------------------------------------------------------
 
 def _launcher_apps(adb) -> list:
@@ -295,23 +268,20 @@ def _trace_app(adb, cfg, pkg, run_dir: Path, tmp: Path, clock, warnings) -> bool
     else:
         return_ok = True
     finally:
-        if launched:
-            if started:
-                adb.su(phone_cmd(["mark", "stop", "--file", marks], anubee=cfg.anubee_path))
-            adb.su(f"kill -INT $(cat {pidfile})")
-            for _ in range(STOP_TRIES):
-                if adb.su(f"kill -0 $(cat {pidfile}) 2>/dev/null && echo y || echo n").strip() == "n":
-                    break
-                clock.sleep(1)
+        if th is not None:
+            th.join(JOIN_TIMEOUT)         # a slow start must not bring the tracer up after the stop
+        stuck = stop_tracer(adb, cfg, clock) if launched else False
         adb.shell(f"am force-stop {q(pkg)}")
     if not return_ok or not started:
         return False
-    if adb.su("pidof anubee || echo none").strip() != "none":
-        warnings.append("anubee may still be running: nothing collected or deleted")
+    if stuck:
+        warnings.append("anubee may still be running after SIGINT: nothing collected or deleted")
         return False
-    if not _collect(adb, cfg, run_dir, tmp, warnings):
+    if not collect_run(adb, cfg, run_dir, tmp, warnings, _say, ["run.jsonl", "run.jsonl.marks"]):
         return False
-    adb.su(f"rm -rf {q(dev)}")
+    if remove_work_dir(adb, cfg, warnings):
+        warnings.append("a late tracer was interrupted")
+        return False
     return True
 
 
@@ -377,15 +347,17 @@ def relearn_main(cfg, adb, host, apps=None, *, clock=None, check=check_main) -> 
 
 # ---- clean ----------------------------------------------------------------------------------
 
-def _stop_tracer(adb, clock):
-    if adb.su("pidof anubee || echo none").strip() == "none":
-        return
+def _stop_all(adb, cfg, clock) -> bool:
+    """Stop any anubee on the phone, escalating to SIGKILL. True = still running."""
+    if not stop_tracer(adb, cfg, clock):
+        return False
     adb.su("kill -INT $(pidof anubee)")
-    for _ in range(30):
-        if adb.su("pidof anubee || echo none").strip() == "none":
-            return
-        clock.sleep(1)
+    clock.sleep(2)
+    if adb.su("pidof anubee || echo none").strip() == "none":
+        return False
     adb.su("kill -9 $(pidof anubee)")
+    clock.sleep(1)
+    return adb.su("pidof anubee || echo none").strip() != "none"
 
 
 def _admin_policy_edit(xml: str, comp: str):
@@ -403,36 +375,83 @@ def _admin_policy_edit(xml: str, comp: str):
         after = [a.get("name") for a in ET.fromstring(new).iter("admin")]
     except ET.ParseError as e:
         return None, f"the edited policy would not parse ({e})"
-    if after != [b for b in before if b != comp] or before.count(comp) != 1:
+    if after != [b for b in before if b != comp]:
         return None, "the edit would change more than the one admin entry"
     return new, None
 
 
-def remove_admin_root(adb, comp, say=_say) -> str | None:
-    """Root route for an admin dpm will not remove: disable its package, edit its entry out of the policy
-    file (backup first). Returns None when edited, else the reason it was left alone. Needs a reboot."""
+def _sha(adb, path):
+    out = adb.su(f"sha256sum {sh_quote(path)} | cut -d' ' -f1").strip()
+    return out if re.fullmatch(r"[0-9a-f]{64}", out) else None
+
+
+def _ok(adb, cmd) -> bool:
+    return adb.su(cmd + " && echo OK").strip().splitlines()[-1:] == ["OK"]
+
+
+def _edit_policy(adb, comp) -> str | None:
+    """Remove comp's <admin> from the policy file. Text or ABX (converted with abx2xml/xml2abx when the phone
+    has them, else refused). Atomic: the edit is built in <file>.new (a cp -p copy, so owner and mode carry
+    over) and mv'd over the original, verified by hash; the original is only ever replaced whole.
+    Returns None when edited, else why it was left alone."""
+    q, P = sh_quote, POLICY_XML
+    new, edit, txt, bak = P + ".new", P + ".edit", P + ".txt", P + ".anubee-bak"
+    magic = adb.su(f"head -c 3 {q(P)}").strip()
+    abx = magic.startswith("ABX")
+    if abx:
+        if adb.su("command -v abx2xml && command -v xml2abx && echo OK").strip().splitlines()[-1:] != ["OK"]:
+            return "the policy file is binary (ABX) and abx2xml/xml2abx are not on the phone: left alone"
+    elif not magic.startswith("<"):
+        return f"the policy file is in an unknown format ({magic!r}): left alone"
+    try:
+        if abx:
+            if not _ok(adb, f"abx2xml {q(P)} {q(txt)}"):
+                return "abx2xml could not convert the policy file: left alone"
+        xml = adb.su(f"cat {q(txt if abx else P)}")
+        out, why = _admin_policy_edit(xml, comp)
+        if out is None:
+            return why
+        if not _ok(adb, f"cp -p {q(P)} {q(bak)}"):
+            return f"could not back up {P}"
+        if adb.exec_in("su -c " + q(f"cat > {q(edit)}"), io.BytesIO(out.encode())) != 0:
+            return "could not stage the edited policy file: original untouched"
+        if abx:
+            built = _ok(adb, f"xml2abx {q(edit)} {q(new)}")
+        else:
+            built = _ok(adb, f"cp -p {q(P)} {q(new)} && cat {q(edit)} > {q(new)}")
+        if not built or not _ok(adb, f"chown $(stat -c %u:%g {q(P)}) {q(new)} && chmod $(stat -c %a {q(P)}) {q(new)}"):
+            return "could not build the new policy file: original untouched"
+        h = _sha(adb, new)
+        if h is None or (not abx and h != hashlib.sha256(out.encode()).hexdigest()):
+            return "the new policy file does not match what was staged: original untouched"
+        if not _ok(adb, f"mv {q(new)} {q(P)}"):
+            return "could not move the new policy file into place: original untouched"
+        adb.su(f"restorecon {q(P)}")
+        if _sha(adb, P) != h:
+            adb.su(f"cat {q(bak)} > {q(P)}")
+            return f"the policy file did not verify after the move (restored the backup {bak})"
+        return None
+    finally:
+        adb.su(f"rm -f {q(new)} {q(edit)} {q(txt)}")
+
+
+def remove_admin_root(adb, comp, say=_say):
+    """(status, message): status "dpm" the admin is gone (dpm worked); "edited" its entry was removed from the
+    policy file and a reboot is required; "refused" nothing was changed in the policy file (message says why)."""
     q = sh_quote
     if not phonestate._COMP_RE.match(comp):
-        return f"device admin with an odd name left alone: {comp!r}"
-    pkg = comp.split("/")[0]
+        return "refused", f"device admin with an odd name left alone: {comp!r}"
     if "OK" in adb.su(f"dpm remove-active-admin --user 0 {q(comp)} && echo OK"):
-        return None
-    adb.su(f"pm disable-user --user 0 {q(pkg)}")
-    xml = adb.su(f"cat {POLICY_XML}")
-    new, why = _admin_policy_edit(xml, comp)
-    if new is None:
-        return f"{comp}: {why}"
-    bak = POLICY_XML + ".anubee-bak"
-    if "OK" not in adb.su(f"cp -p {q(POLICY_XML)} {q(bak)} && echo OK"):
-        return f"{comp}: could not back up {POLICY_XML}"
-    tmp = POLICY_XML + ".new"
-    if adb.exec_in("su -c " + q(f"cat > {q(tmp)}"), io.BytesIO(new.encode())) != 0:
-        return f"{comp}: could not stage the edited policy file"
-    if "OK" not in adb.su(f"cat {q(tmp)} > {q(POLICY_XML)} && rm -f {q(tmp)} && echo OK"):
-        adb.su(f"cat {q(bak)} > {q(POLICY_XML)}")
-        return f"{comp}: could not write the policy file (restored the backup)"
-    say(f"removed the admin entry for {comp} from the policy file (backup at {bak})")
-    return None
+        return "dpm", ""
+    pkg = comp.split("/")[0]
+    qw = phonestate.quarantine(adb, pkg)        # checks the reply: a package that stayed enabled is refused
+    if qw:
+        return "refused", f"{comp}: " + "; ".join(qw)
+    why = _edit_policy(adb, comp)
+    if why:
+        return "refused", f"{comp}: {why}"
+    say(f"removed the admin entry for {comp} from the policy file (backup at {POLICY_XML}.anubee-bak)")
+    return "edited", ""
 
 
 def _uninstall_added(adb, baseline, warnings):
@@ -460,9 +479,23 @@ def _wait_boot(adb, clock) -> bool:
 
 
 def clean_main(cfg, adb, ask=input, *, discard=False, clock=None) -> int:
-    """Bring the phone back to the baseline. 0 only if is_clean; 1 cannot start; 5 not clean; 6 a run on the
-    phone could not be collected (nothing deleted, sample disabled)."""
-    clock = clock or SystemClock()
+    """Bring the phone back to the baseline. 0 only if is_clean; 1 cannot start; 5 not clean (or an error
+    left the state unknown); 6 a run on the phone could not be collected (nothing deleted, sample disabled)."""
+    try:
+        return _clean(cfg, adb, ask, discard, clock or SystemClock())
+    except Exception as e:  # noqa: BLE001
+        print(f"clean: stopped by an error ({type(e).__name__}: {e}); the phone state is unknown, "
+              "run anubee clean again", file=sys.stderr)
+        return 5
+
+
+def _quarantine_added(adb, baseline):
+    for p in phonestate.diff(baseline, phonestate.snapshot(adb)).get("packages", {}).get("added", []):
+        for w in phonestate.quarantine(adb, p[8:]):
+            print(f"[clean] warning: {w}", file=sys.stderr)
+
+
+def _clean(cfg, adb, ask, discard, clock) -> int:
     q, dev = sh_quote, cfg.dev_dir
     try:
         baseline = phonestate.load_baseline(cfg.profile_dir)
@@ -479,7 +512,12 @@ def clean_main(cfg, adb, ask=input, *, discard=False, clock=None) -> int:
     if not _jail_on(adb):
         print("clean: WARNING: the network jail could not be verified", file=sys.stderr)
         rc = 5
-    _stop_tracer(adb, clock)
+    _drop_stale_cred(adb, "clean")
+    if _stop_all(adb, cfg, clock):
+        _quarantine_added(adb, baseline)
+        print(f"clean: anubee is still running on the phone; nothing was collected or deleted from {dev} and the "
+              "sample is disabled, not uninstalled", file=sys.stderr)
+        return EXIT_COLLECT
     have = adb.su(f"test -e {q(dev + '/run.jsonl')} -o -e {q(dev + '/run.jsonl.marks')} "
                   f"-o -d {q(dev + '/run.jsonl.payloads')} && echo y || echo n").strip()
     if have not in ("y", "n"):
@@ -490,16 +528,22 @@ def clean_main(cfg, adb, ask=input, *, discard=False, clock=None) -> int:
         if discard:
             print(f"clean: --discard: the run in {dev} on the phone is deleted without being collected")
         else:
+            need = []
+            for n in ("run.jsonl", "run.jsonl.marks"):
+                e = adb.su(f"test -e {q(dev + '/' + n)} && echo y || echo n").strip()
+                if e == "y":
+                    need.append(n)
+                elif e != "n":
+                    print(f"clean: could not tell whether {n} exists; nothing deleted", file=sys.stderr)
+                    return EXIT_COLLECT
             run_dir = Path(cfg.runs_dir) / f"{clock.now():%Y%m%d-%H%M%S}-recovered"
             with tempfile.TemporaryDirectory(prefix="anubee-clean-") as td:
-                collected = _collect(adb, cfg, run_dir, Path(td), warnings)
+                collected = collect_run(adb, cfg, run_dir, td, warnings, _say, need)
             for w in warnings:
                 print(f"[clean] warning: {w}", file=sys.stderr)
+            warnings = []
             if not collected:
-                now = phonestate.snapshot(adb)
-                for p in phonestate.diff(baseline, now).get("packages", {}).get("added", []):
-                    for w in phonestate.quarantine(adb, p[8:]):
-                        print(f"[clean] warning: {w}", file=sys.stderr)
+                _quarantine_added(adb, baseline)
                 print(f"clean: could not collect the run; it stays on the phone in {dev} and the sample is disabled, "
                       "not uninstalled. Retry, or pass --discard to delete it.", file=sys.stderr)
                 return EXIT_COLLECT
@@ -507,29 +551,34 @@ def clean_main(cfg, adb, ask=input, *, discard=False, clock=None) -> int:
     warnings = phonestate.cleanup(adb, None, baseline, phonestate.snapshot(adb))
     warnings = [w for w in warnings if not w.startswith("the before-snapshot had no packages")]
     _uninstall_added(adb, baseline, warnings)
-    # an admin the normal route could not remove blocks its uninstall: root route, then a reboot
+    # an admin the normal route could not remove blocks its uninstall: dpm again, else the root route
     admins = phonestate.diff(baseline, phonestate.snapshot(adb)).get("device_admins", {}).get("added", [])
-    edited = []
+    edited, via_dpm = [], False
     for a in admins:
-        comp = a[len("admin=ComponentInfo{"):-1]
-        why = remove_admin_root(adb, comp)
-        if why:
-            warnings.append(why)
+        status, msg = remove_admin_root(adb, a[len("admin=ComponentInfo{"):-1])
+        if status == "dpm":
+            via_dpm = True
+        elif status == "edited":
+            edited.append(a)
         else:
-            edited.append(comp)
+            warnings.append(msg)
+    if via_dpm:
+        _uninstall_added(adb, baseline, warnings)
     if edited:
         print("clean: a reboot is required before the device admin(s) are gone and the sample can be uninstalled.")
         if _yes(ask("Reboot the phone now (adb reboot)? [y/N] ")):
             adb.su("reboot")
             if _wait_boot(adb, clock):
-                _jail_on(adb)
+                if not _jail_on(adb):
+                    print("clean: WARNING: the network jail could not be verified after the reboot", file=sys.stderr)
+                    rc = 5
                 _uninstall_added(adb, baseline, warnings)
             else:
                 warnings.append("the phone did not come back after the reboot")
         else:
             print("clean: reboot required: reboot the phone, then run anubee clean again", file=sys.stderr)
     if have == "y" or discard:
-        adb.su(f"rm -rf {q(dev)}")
+        remove_work_dir(adb, cfg, warnings, tracer_launched=False)
     for w in warnings:
         print(f"[clean] warning: {w}", file=sys.stderr)
     ok, issues = phonestate.is_clean(adb, baseline)

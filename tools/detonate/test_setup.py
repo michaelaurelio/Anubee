@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "testdata"))
 from anubee_host import cli, config, phonestate, setup as setupmod  # noqa: E402
 from anubee_host.config import LabConfig  # noqa: E402
-from phonesim import PKG, make_phone  # noqa: E402
+from phonesim import PKG, make_phone, make_tar  # noqa: E402
 
 checks = 0
 failures = 0
@@ -82,6 +82,8 @@ def setup_phone(**over):
                                                 "package:me.weishu.kernelsu\n"),
         ("su", r"JAIL_OK", lambda c: "JAIL_OK\n" if st["jail_ok"] else "JAIL_FAIL\n"),
         ("su", r"cmd wifi", lambda c: st["wifi"].append(c) or "Connection initiated\n"),
+        ("su", r"mkdir -p /data/adb/anubee-lab", lambda c: "OK\n" if st.get("mkdir_ok", True) else ""),
+        ("su", r"test -e .*hotspot\.cred", lambda c: "y\n" if st.get("cred") else "n\n"),
         ("su", r"rm -f .*(off|hotspot\.cred)", ""),
         ("su", r"cat .*hotspot\.cred", ""),
         ("exec_in", r"cat > ", 0),
@@ -150,6 +152,15 @@ def test_setup_installs_jail_and_boot_hook():
         i_wifi = next((i for i, c in enumerate(su) if "cmd wifi connect-network" in c), None)
         check(i_on is not None and i_wifi is not None and i_on < i_wifi, "jail on before the join")
         check(any("rm -f" in c and "/off" in c for c in su[:i_on]), "off flag cleared before on")
+        allc = f.calls
+        i_mk = next((i for i, (m, c) in enumerate(allc) if m == "su" and "mkdir -p /data/adb/anubee-lab" in c), None)
+        i_first = next((i for i, (m, c) in enumerate(allc) if m == "exec_in" and "/data/adb/anubee-lab" in c), None)
+        check(i_mk is not None and i_first is not None and i_mk < i_first and "chmod 700" in allc[i_mk][1],
+              f"LAB_DIR created 0700 before the first push: {i_mk} {i_first}")
+        i_hook = max(i for i, (m, c) in enumerate(allc) if m == "exec_in" and "/data/adb/service.d/" in c)
+        check(any(m == "su" and "setsid" in c and "lab-net-boot.sh" in c for m, c in allc[i_hook:]),
+              "watchdog started after the hook is installed")
+        check("service.d" in out, "hint about the root manager running service.d")
         check(cfg.ssid == "labnet" and config.load(tmp / "lab.json").ssid == "labnet", "ssid saved to lab config")
         check(host.started == 1, "hotspot started once")
         check(phonestate.load_baseline(cfg.profile_dir) is not None, "baseline stored")
@@ -214,6 +225,31 @@ def test_setup_removes_cred_file_when_join_fails():
               f"cred file removed in finally: {rc}")
 
 
+def test_setup_stops_when_lab_dir_cannot_be_created():
+    with tempfile.TemporaryDirectory() as d:
+        f = setup_phone()
+        f.st["mkdir_ok"] = False
+        rc, out, err, _, _ = run_setup(Path(d), f, answers(YES))
+        check(rc == 1 and not f.calls_of("exec_in"), f"no push without the dir: {rc}")
+
+
+def test_setup_removes_stale_credential_file():
+    with tempfile.TemporaryDirectory() as d:
+        f = setup_phone()
+        f.st["cred"] = True
+        rc, out, err, _, _ = run_setup(Path(d), f, answers(YES))
+        check("credential" in err and rc == 0, f"stale cred warned about: {rc} {err}")
+
+
+def test_setup_rejects_ipv6_lab_ip():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        cfg.lab_ip = "fe80::1"
+        f = setup_phone()
+        rc, out, err, _, _ = run_setup(Path(d), f, answers(YES), cfg=cfg)
+        check(rc == 1 and f.calls == [], f"ipv6 refused: {rc}")
+
+
 def test_setup_jail_failure_stops_before_join():
     with tempfile.TemporaryDirectory() as d:
         f = setup_phone()
@@ -267,6 +303,16 @@ def test_relearn_writes_device_layer():
         check(rc == 2, f"invalid package refused: {rc}")
 
 
+def test_relearn_refuses_an_unclean_phone():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        f = trace_phone()
+        phonestate.save_baseline(cfg.profile_dir, phonestate.snapshot(f))
+        f.st["packages"].add(f"package:{PKG}")
+        rc, _, err = captured(setupmod.relearn_main, cfg, f, Host(), None, clock=Clock(), check=lambda a, c, h: 0)
+        check(rc == 4 and "clean" in err and not any("setsid" in c for _, c in f.calls), f"unclean phone refused: {rc}")
+
+
 def test_relearn_refuses_when_preflight_fails():
     with tempfile.TemporaryDirectory() as d:
         cfg = lab(Path(d))
@@ -285,6 +331,7 @@ def dirty_phone(**over):
     f.script[0:0] = [
         ("su", r"JAIL_OK", "JAIL_OK\n"),
         ("su", r"rm -rf", lambda c: (f.st.update(files={}, leftover=False) or "")),
+        ("su", r"test -e .*hotspot\.cred", lambda c: "y\n" if f.st.get("cred") else "n\n"),
         ("su", r"rm -f", ""),
     ]
     return f
@@ -373,41 +420,129 @@ POLICY = ('<?xml version=\'1.0\' encoding=\'utf-8\' standalone=\'yes\' ?>\n<poli
           f'<admin name="{ADMIN}">\n<policies flags="3" />\n</admin>\n</policies>\n')
 
 
-def admin_phone(policy=POLICY, admin=ADMIN, reboot_removes=True):
-    """A phone where dpm cannot remove a non-test admin; the xml edit plus a reboot does."""
+PX = "/data/system/device_policies.xml"
+
+
+def admin_phone(policy=POLICY, admin=ADMIN, abx=False, tools=True, dpm_ok_on=None, stage_rc=0, cat_new_ok=True,
+                corrupt_mv=False, quarantine_ok=True):
+    """A phone where dpm cannot remove a non-test admin (unless dpm_ok_on says which dpm call works); the
+    policy-file edit plus a reboot does. A tiny fs sim answers the file commands for device_policies.xml."""
     f = dirty_phone(admins=[f"ComponentInfo{{{admin}}}"] if admin else [])
     st = f.st
-    st.update(policy=policy, rebooted=False, edited=False, bak=None)
+    fs = {PX: (b"ABX" + policy.encode()) if abx else policy.encode()}
+    st.update(rebooted=False, fs=fs, dpm_calls=0, moves=0, edited=False)
+
+    def paths(cmd):
+        return re.findall(r"/data/system/device_policies\.xml[\w.\-]*", cmd)
 
     def uninstall(cmd):
-        blocked = st["admins"] and not st["rebooted"] and PKG in cmd
-        if blocked:
+        if st["admins"] and not st["rebooted"] and PKG in cmd:
             return "Failure [DELETE_FAILED_DEVICE_POLICY_MANAGER]\n"
         m = re.search(r"pm uninstall '([^']*)'", cmd)
         st["packages"].discard("package:" + m.group(1))
         return "Success\n"
 
+    def dpm(cmd):
+        st["dpm_calls"] += 1
+        if dpm_ok_on is not None and st["dpm_calls"] >= dpm_ok_on:
+            st["admins"] = []
+            return "Success\nOK\n"
+        return "java.lang.SecurityException: Admin is not a test-only admin\n"
+
     def reboot(cmd):
         st["rebooted"] = True
-        if st["edited"] and reboot_removes:
+        if st["edited"] or not st["admins"]:
             st["admins"] = []
+        else:
+            pass
         return ""
 
-    def write_back(cmd):
-        st["edited"] = True
+    def head(cmd):
+        return fs[PX][:3].decode("latin-1")
+
+    def cat(cmd):
+        if ">" in cmd:
+            return None
+        return fs[paths(cmd)[0]].decode()
+
+    def cp(cmd):
+        ps = paths(cmd)
+        if "&& cat" in cmd:                     # cp -p P new && cat edit > new
+            fs[ps[1]] = fs[ps[0]]
+            if not cat_new_ok:
+                fs[ps[1]] = fs[ps[0]][:10]      # a write cut short
+                return ""
+            fs[ps[1]] = fs[ps[2]] if ps[2] in fs else b""
+            return "OK\n"
+        fs[ps[1]] = fs[ps[0]]
         return "OK\n"
+
+    def mv(cmd):
+        a, b = paths(cmd)[:2]
+        st["moves"] += 1
+        fs[b] = b"corrupt" if corrupt_mv else fs.pop(a)
+        if corrupt_mv:
+            fs.pop(a)
+        else:
+            st["edited"] = True
+        return "OK\n"
+
+    def restore(cmd):
+        a, b = paths(cmd)[:2]
+        fs[b] = fs[a]
+        return ""
+
+    def rm(cmd):
+        for x in paths(cmd):
+            fs.pop(x, None)
+        return ""
+
+    def sha(cmd):
+        import hashlib
+        return hashlib.sha256(fs[paths(cmd)[0]]).hexdigest() + "\n"
+
+    def abx2xml(cmd):
+        a, b = paths(cmd)[:2]
+        fs[b] = fs[a][3:]
+        return "OK\n"
+
+    def xml2abx(cmd):
+        a, b = paths(cmd)[:2]
+        fs[b] = b"ABX" + fs[a]
+        return "OK\n"
+
+    def stage(cmd, data=None):
+        return stage_rc
+
+    def exec_in(cmd):
+        return stage_rc
     f.script[0:0] = [
-        ("su", r"dpm remove-active-admin", "java.lang.SecurityException: Admin is not a test-only admin\n"),
+        ("su", r"dpm remove-active-admin", dpm),
         ("shell", r"pm uninstall", uninstall),
         ("su", r"^reboot", reboot),
-        ("su", r"cat /data/system/device_policies\.xml$", lambda c: st["policy"]),
-        ("su", r"cp -p .*device_policies\.xml.*bak", lambda c: st.update(bak=st["policy"]) or "OK\n"),
-        ("su", r"cat .*policies\.xml\.new.* > .*device_policies\.xml", write_back),
-        ("su", r"cat .*anubee-bak", lambda c: st["bak"] or ""),
-        ("exec_in", r"policies\.xml\.new", lambda c: 0),
+        ("su", r"pm disable-user", lambda c: "Package new state: disabled-user\n" if quarantine_ok else "Error\n"),
+        ("su", r"^head -c 3", head),
+        ("su", r"command -v abx2xml", lambda c: "/bin/abx2xml\n/bin/xml2abx\nOK\n" if tools else ""),
+        ("su", r"^abx2xml ", abx2xml),
+        ("su", r"^xml2abx ", xml2abx),
+        ("su", r"^cat '?/data/system/device_policies\.xml[\w.\-]*'?$", cat),
+        ("su", r"^cat .*anubee-bak.* > ", restore),
+        ("su", r"^cp -p ", cp),
+        ("su", r"^chown ", "OK\n"),
+        ("su", r"^sha256sum ", sha),
+        ("su", r"^mv ", mv),
+        ("su", r"^restorecon ", ""),
+        ("su", r"^rm -f .*device_policies", rm),
+        ("exec_in", r"device_policies\.xml\.edit", lambda c: (fs.__setitem__(PX + ".edit", f._last_in()) or stage_rc)),
         ("shell", r"getprop sys\.boot_completed", "1\n"),
     ]
+    # exec_in data capture: FakeAdb appends to exec_in_data before replying
+    f._last_in = lambda: f.exec_in_data[-1]
     return f
+
+
+def policy_xml(f):
+    return f.st["fs"].get(PX, b"")
 
 
 def test_clean_root_route_removes_admin_after_reboot():
@@ -420,10 +555,15 @@ def test_clean_root_route_removes_admin_after_reboot():
         su = f.calls_of("su")
         check(rc == 0, f"clean after reboot: {rc} {out} {err}")
         check(any("pm disable-user" in c and PKG in c for c in su), "package disabled")
-        check(any("cp -p" in c and "device_policies.xml" in c for c in su), "backup taken first")
-        new = next((x for x in f.exec_in_data if b"<policies>" in x), b"").decode()
+        check(any(c.startswith("cp -p") and "anubee-bak" in c for c in su), "backup taken first")
+        new = policy_xml(f).decode()
         check(ADMIN not in new and "other.pkg/other.pkg.Adm" in new and new.count("<admin ") == 1,
               f"only the matching admin removed: {new!r}")
+        i_cp = next(i for i, c in enumerate(su) if c.startswith("cp -p") and ".new" in c)
+        i_mv = next(i for i, c in enumerate(su) if c.startswith("mv "))
+        check(i_cp < i_mv and f.st["moves"] == 1, "built as .new then moved over the original")
+        check(any(PX + ".new" not in k for k in f.st["fs"]) and not [k for k in f.st["fs"] if k != PX and k != PX + ".anubee-bak"],
+              f"temp files removed: {sorted(f.st['fs'])}")
         check(any("reboot" in p for p in asked.seen), "user was asked about the reboot")
         check([c for c in su if c.startswith("reboot")] != [], "reboot issued after asking")
         check("reboot" in out.lower(), "user told a reboot is required")
@@ -448,15 +588,134 @@ def test_clean_root_route_refuses_bad_component_and_odd_xml():
         bad = "com.x/com.x.A;reboot"
         f = admin_phone(admin=bad)
         rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
-        check(rc == 5 and not f.exec_in_data and not any("device_policies" in c for c in f.calls_of("su")),
+        check(rc == 5 and f.st["moves"] == 0 and not any("device_policies" in c for c in f.calls_of("su")),
               f"bad component name: no xml touched: {rc}")
         check(not any(c.startswith("reboot") for c in f.calls_of("su")), "no reboot offered")
         f = admin_phone(policy="not xml at all <<<")
         rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
-        check(rc == 5 and not f.exec_in_data, f"unparseable policy file is left alone: {rc}")
+        check(rc == 5 and f.st["moves"] == 0, f"unparseable policy file is left alone: {rc}")
         f = admin_phone(policy=POLICY.replace(f'<admin name="{ADMIN}">', f'<admin name="{ADMIN}x">'))
         rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
-        check(rc == 5 and not f.exec_in_data, f"admin not in the file: nothing written: {rc}")
+        check(rc == 5 and f.st["moves"] == 0, f"admin not in the file: nothing written: {rc}")
+
+
+def test_clean_root_route_quarantine_failure_refuses_edit_and_reboot():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = admin_phone(quarantine_ok=False)
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        check(rc != 0 and f.st["moves"] == 0 and not any(c.startswith("reboot") for c in f.calls_of("su")),
+              f"package still enabled: no edit, no reboot: {rc}")
+
+
+def test_clean_reboot_then_jail_failure_is_not_zero():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = admin_phone()
+        f.script.insert(0, ("su", r"JAIL_OK", lambda c: "JAIL_FAIL\n" if f.st["rebooted"] else "JAIL_OK\n"))
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        check(rc == 5 and "jail" in err, f"jail unverified after the reboot -> 5: {rc} {err}")
+
+
+def test_clean_dpm_success_uninstalls_without_reboot():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = admin_phone(dpm_ok_on=2)      # cleanup's dpm fails, the root route's own dpm try works
+        asked = answers({"reboot": "y"})
+        rc, out, err = run_clean(cfg, f, ask=asked)
+        check(rc == 0 and f.st["packages"] == {"package:com.android.chrome"}, f"uninstalled after dpm worked: {rc} {err}")
+        check(not any(c.startswith("reboot") for c in f.calls_of("su")) and not any("reboot" in p for p in asked.seen),
+              "no reboot prompt")
+        check(f.st["moves"] == 0, "policy file untouched")
+
+
+def test_clean_abx_policy_converted_and_edited():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = admin_phone(abx=True)
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        data = policy_xml(f)
+        check(rc == 0 and data.startswith(b"ABX") and ADMIN.encode() not in data and b"other.pkg" in data,
+              f"abx converted, edited, converted back: {rc} {data[:40]!r} {err}")
+        su = f.calls_of("su")
+        check(any(c.startswith("abx2xml") for c in su) and any(c.startswith("xml2abx") for c in su), "converters used")
+        f = admin_phone(abx=True, tools=False)
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        check(rc == 5 and f.st["moves"] == 0 and policy_xml(f).startswith(b"ABX") and ADMIN.encode() in policy_xml(f)
+              and "abx2xml" in err and not any(c.startswith("reboot") for c in f.calls_of("su")),
+              f"abx without converters: refused with a clear message: {rc} {err}")
+
+
+def test_clean_policy_write_interrupted_leaves_original():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        for kw in ({"cat_new_ok": False}, {"stage_rc": 1}):
+            f = admin_phone(**kw)
+            orig = policy_xml(f)
+            rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+            check(rc == 5 and policy_xml(f) == orig and f.st["moves"] == 0, f"{kw}: original intact, no move: {rc}")
+            check(sorted(f.st["fs"]) == sorted([PX, PX + ".anubee-bak"]) or sorted(f.st["fs"]) == [PX],
+                  f"{kw}: .new/.edit removed: {sorted(f.st['fs'])}")
+            check(not any(c.startswith("reboot") for c in f.calls_of("su")), f"{kw}: no reboot")
+        f = admin_phone(corrupt_mv=True)
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        check(rc == 5 and policy_xml(f) == POLICY.encode() and not any(c.startswith("reboot") for c in f.calls_of("su")),
+              f"hash mismatch after the move: backup restored, no reboot: {rc} {policy_xml(f)[:30]!r}")
+
+
+def test_clean_survives_sigkill_collects_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = dirty_phone(stuck=True)
+        f.st.update(alive=True, started=True)
+        f.script.insert(0, ("su", r"kill -9", ""))
+        rc, out, err = run_clean(cfg, f)
+        calls = [c for _, c in f.calls]
+        check(rc == 6, f"tracer survives -9 -> 6: {rc} {err}")
+        check(not any("rm -rf" in c or "pm uninstall" in c for c in calls) and not any("run.jsonl ->" in c for c in calls),
+              "nothing collected, deleted or uninstalled")
+        check(any("pm disable-user" in c for c in calls), "sample quarantined")
+
+
+def test_clean_no_rm_when_phone_unreachable():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = dirty_phone()
+        f.script.insert(0, ("state", r"", lambda c: "offline" if f.st.get("pulled") else "device"))
+        f.script.insert(0, ("exec_out", r"tar", lambda c: f.st.update(pulled=True) or (b"", 0)))
+        f.st["payloads"] = {}
+        f.st["payloads"] = {"a.bin": b"x"}
+        f.script.insert(0, ("exec_out", r"tar", lambda c: f.st.update(pulled=True) or (make_tar(f.st["payloads"]), 0)))
+        rc, out, err = run_clean(cfg, f)
+        check(not any("rm -rf" in c for _, c in f.calls) and rc != 0, f"no rm -rf while the phone is not 'device': {rc}")
+
+
+def test_clean_error_is_a_clear_exit():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = dirty_phone()
+        f.script.insert(0, ("shell", r"pm uninstall", lambda c: (_ for _ in ()).throw(RuntimeError("adb exploded"))))
+        rc, out, err = run_clean(cfg, f)
+        check(rc == 5 and "adb exploded" in err and "Traceback" not in err, f"error -> clear exit 5: {rc} {err}")
+
+
+def test_clean_removes_stale_credential_file():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = dirty_phone()
+        f.st["cred"] = True
+        rc, out, err = run_clean(cfg, f)
+        check(any("rm -f" in c and "hotspot.cred" in c for c in f.calls_of("su")) and "credential" in err,
+              f"stale cred removed with a warning: {err}")
 
 
 def test_report_rebuilds_with_merged_profile():
@@ -518,8 +777,12 @@ def main():
     test_setup_baseline_gate()
     test_setup_never_echoes_key()
     test_setup_removes_cred_file_when_join_fails()
+    test_setup_stops_when_lab_dir_cannot_be_created()
+    test_setup_removes_stale_credential_file()
+    test_setup_rejects_ipv6_lab_ip()
     test_setup_jail_failure_stops_before_join()
     test_relearn_writes_device_layer()
+    test_relearn_refuses_an_unclean_phone()
     test_relearn_refuses_when_preflight_fails()
     test_clean_restores_baseline()
     test_clean_needs_baseline_and_a_phone()
@@ -529,6 +792,15 @@ def main():
     test_clean_root_route_removes_admin_after_reboot()
     test_clean_root_route_never_reboots_without_ask()
     test_clean_root_route_refuses_bad_component_and_odd_xml()
+    test_clean_root_route_quarantine_failure_refuses_edit_and_reboot()
+    test_clean_reboot_then_jail_failure_is_not_zero()
+    test_clean_dpm_success_uninstalls_without_reboot()
+    test_clean_abx_policy_converted_and_edited()
+    test_clean_policy_write_interrupted_leaves_original()
+    test_clean_survives_sigkill_collects_nothing()
+    test_clean_no_rm_when_phone_unreachable()
+    test_clean_error_is_a_clear_exit()
+    test_clean_removes_stale_credential_file()
     test_report_rebuilds_with_merged_profile()
     test_cli_wires_the_four()
     print(f"test_setup: {checks} checks, {failures} failures")

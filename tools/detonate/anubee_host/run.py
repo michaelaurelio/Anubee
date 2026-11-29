@@ -115,6 +115,73 @@ def _step(fn):
     return fn()
 
 
+def stop_tracer(adb, cfg, clock) -> bool:
+    """Interrupt the tracer and wait for it. True = stuck: anything but a clear 'none' from pidof."""
+    q = sh_quote
+    pidfile = q(cfg.dev_dir + "/anubee.pid")
+    if adb.su(f"test -s {pidfile} && echo y || echo n").strip() != "n":
+        adb.su(phone_cmd(["mark", "stop", "--file", f"{cfg.dev_dir}/run.jsonl.marks"], anubee=cfg.anubee_path))
+        adb.su(f"kill -INT $(cat {pidfile})")
+    for _ in range(STOP_TRIES):
+        if adb.su(f"kill -0 $(cat {pidfile}) 2>/dev/null && echo y || echo n").strip() == "n":
+            break
+        clock.sleep(1)
+    return adb.su("pidof anubee || echo none").strip() != "none"
+
+
+def collect_run(adb, cfg, run_dir, tmp, warnings, say, need) -> bool:
+    """Pull run.jsonl, marks, console.log and the payload tar into run_dir. Tri-state replies fail closed;
+    the tar goes through extract_tar's filter and its file count must match the phone's."""
+    q, dev = sh_quote, cfg.dev_dir
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ok = True
+    for name in ("run.jsonl", "run.jsonl.marks", "console.log"):
+        got = adb.pull(f"{dev}/{name}", run_dir / name)
+        if not got and name in need:
+            warnings.append(f"could not pull {name}")
+            ok = False
+    pdir = f"{dev}/run.jsonl.payloads"
+    present = adb.su(f"test -d {q(pdir)} && echo y || echo n").strip()
+    if present == "y":
+        spool = Path(tmp) / "payloads.tar"
+        with open(spool, "wb") as sink:
+            rc = adb.exec_out("su -c " + q(f"tar -C {q(pdir)} -cf - ."), sink)
+        if rc != 0:
+            warnings.append(f"payload tar stream failed (status {rc})")
+            return False
+        try:
+            n = extract_tar(spool, run_dir / "payloads")
+        except (tarfile.TarError, ValueError, OSError) as e:
+            warnings.append(f"payload tar rejected: {e}")
+            return False
+        want = adb.su(f"find {q(pdir)} -type f | wc -l").strip()
+        if not want.isdigit():
+            warnings.append(f"payload count on the phone unreadable: {want!r}")
+            ok = False
+        elif int(want) != n:
+            warnings.append(f"payloads: {want} on the phone, {n} arrived")
+            ok = False
+        say(f"payloads: {n} file(s)")
+    elif present != "n":
+        warnings.append(f"could not tell whether payloads exist: {present!r}")
+        return False
+    return ok
+
+
+def remove_work_dir(adb, cfg, warnings, tracer_launched=True) -> bool:
+    """rm -rf the phone work dir, only while the phone reports 'device'. True = a tracer came up late
+    (it was interrupted again) so the caller must not call the phone clean."""
+    if adb.state() != "device":
+        warnings.append("phone not reachable: work dir not removed")
+        return False
+    _step(lambda: adb.su(f"rm -rf {sh_quote(cfg.dev_dir)}"))
+    if tracer_launched and adb.su("pidof anubee || echo none").strip() != "none":
+        adb.su("kill -INT $(pidof anubee)")
+        return True
+    return False
+
+
 EXIT_RUN_ERROR = 7
 EXIT_INTERRUPTED = 130
 
@@ -369,14 +436,7 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                 add_abort(st["phase"])
 
             def stop():
-                if adb.su(f"test -s {pidfile} && echo y || echo n").strip() != "n":
-                    mark("stop")
-                    adb.su(f"kill -INT $(cat {pidfile})")
-                for _ in range(STOP_TRIES):
-                    if adb.su(f"kill -0 $(cat {pidfile}) 2>/dev/null && echo y || echo n").strip() == "n":
-                        break
-                    clock.sleep(1)
-                st["stuck"] = adb.su("pidof anubee || echo none").strip() != "none"
+                st["stuck"] = stop_tracer(adb, cfg, clock)
 
             if st["thread"] is not None:
                 st["thread"].join(JOIN_TIMEOUT)
@@ -397,38 +457,8 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                 if st["stuck"]:
                     warnings.append("anubee may still be running after SIGINT: nothing collected or deleted")
                     return False
-                ok = True
-                need = ["run.jsonl", "run.jsonl.marks"] if st["started"] else []
-                for name in ("run.jsonl", "run.jsonl.marks", "console.log"):
-                    got = adb.pull(f"{dev}/{name}", run_dir / name)
-                    if not got and name in need:
-                        warnings.append(f"could not pull {name}")
-                        ok = False
-                pdir = f"{dev}/run.jsonl.payloads"
-                present = adb.su(f"test -d {q(pdir)} && echo y || echo n").strip()
-                if present == "y":
-                    spool = tmp / "payloads.tar"
-                    with open(spool, "wb") as sink:
-                        rc = adb.exec_out("su -c " + q(f"tar -C {q(pdir)} -cf - ."), sink)
-                    if rc != 0:
-                        warnings.append(f"payload tar stream failed (status {rc})")
-                        return False
-                    try:
-                        n = extract_tar(spool, run_dir / "payloads")
-                    except (tarfile.TarError, ValueError, OSError) as e:
-                        warnings.append(f"payload tar rejected: {e}")
-                        return False
-                    want = adb.su(f"find {q(pdir)} -type f | wc -l").strip()
-                    if not want.isdigit():
-                        warnings.append(f"payload count on the phone unreadable: {want!r}")
-                        ok = False
-                    elif int(want) != n:
-                        warnings.append(f"payloads: {want} on the phone, {n} arrived")
-                        ok = False
-                    say(f"payloads: {n} file(s)")
-                elif present != "n":
-                    warnings.append(f"could not tell whether payloads exist: {present!r}")
-                    return False
+                ok = collect_run(adb, cfg, run_dir, tmp, warnings, say,
+                                 ["run.jsonl", "run.jsonl.marks"] if st["started"] else [])
                 try:
                     with open(cfg.fakenet_log, "rb") as f:
                         off = fn_offset if os.fstat(f.fileno()).st_size >= fn_offset else 0
@@ -475,15 +505,9 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                 warnings.append(f"cleanup failed: {e}")
             if collected:
                 try:
-                    if adb.state() != "device":
-                        warnings.append("phone not reachable: work dir not removed")
-                    else:
-                        _step(lambda: adb.su(f"rm -rf {q(dev)}"))
-                        if st["tracer_launched"]:      # a slow start may have brought the tracer up after the stop
-                            if adb.su("pidof anubee || echo none").strip() != "none":
-                                st["late"] = True
-                                add_warn("late-tracer")
-                                adb.su("kill -INT $(pidof anubee)")
+                    if remove_work_dir(adb, cfg, warnings, st["tracer_launched"]):
+                        st["late"] = True       # a slow start brought the tracer up after the stop
+                        add_warn("late-tracer")
                 except Exception as e:  # noqa: BLE001
                     warnings.append(f"could not remove {dev}: {e}")
             # 15. verify
@@ -503,16 +527,9 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
             if collected and st["started"] and (run_dir / "run.jsonl").exists():
                 try:
                     fm = _load_findings()
-                    layers = [json.loads(BASE_PROFILE.read_text())]
-                    dev_layer = Path(os.path.expanduser(str(cfg.profile_dir))) / "noise-device.json"
-                    name = "base Android 16"
-                    if dev_layer.exists():
-                        try:
-                            layers.append(json.loads(dev_layer.read_text()))
-                            name += " + device layer"
-                        except ValueError as e:
-                            print(f"[detonate] warning: device noise layer ignored: {e}", file=sys.stderr)
-                    prof = profiles.merge_profiles(*layers, name=name)
+                    prof, _name, pwarns = profiles.load_merged(cfg.profile_dir)
+                    for w in pwarns:
+                        print(f"[detonate] warning: {w}", file=sys.stderr)
                     html = fm.build_html(
                         str(run_dir / "run.jsonl"), prof,
                         marks_text=(run_dir / "run.jsonl.marks").read_text(errors="replace"),

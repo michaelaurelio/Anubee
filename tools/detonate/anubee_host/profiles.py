@@ -143,6 +143,23 @@ def build_base_profile(runs, android, min_apps=6):
             "reviewed": True, "apps": [f"baseline-{i + 1}" for i in range(n)], "min_apps": min_apps, "keys": keys}
 
 
+BASE_PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "base-android-16.json"
+
+
+def load_merged(profile_dir):
+    """(profile, name, warnings): the base profile plus <profile_dir>/noise-device.json when it is readable."""
+    layers = [json.loads(BASE_PROFILE.read_text())]
+    name, warns = "base Android 16", []
+    dev = Path(os.path.expanduser(str(profile_dir))) / "noise-device.json"
+    if dev.exists():
+        try:
+            layers.append(json.loads(dev.read_text()))
+            name += " + device layer"
+        except ValueError as e:
+            warns.append(f"device noise layer ignored: {e}")
+    return merge_profiles(*layers, name=name), name, warns
+
+
 def main(argv):
     """python3 -m anubee_host.profiles OUT.json RUN.jsonl... (Android release from
     the first run's meta.txt android=, else 16)."""
@@ -172,20 +189,3 @@ def main(argv):
 
 if __name__ == "__main__":
     main(sys.argv[1:])
-
-
-BASE_PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "base-android-16.json"
-
-
-def load_merged(profile_dir):
-    """(profile, name, warnings): the base profile plus <profile_dir>/noise-device.json when it is readable."""
-    layers = [json.loads(BASE_PROFILE.read_text())]
-    name, warns = "base Android 16", []
-    dev = Path(os.path.expanduser(str(profile_dir))) / "noise-device.json"
-    if dev.exists():
-        try:
-            layers.append(json.loads(dev.read_text()))
-            name += " + device layer"
-        except ValueError as e:
-            warns.append(f"device noise layer ignored: {e}")
-    return merge_profiles(*layers, name=name), name, warns

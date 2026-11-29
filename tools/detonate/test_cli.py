@@ -86,16 +86,63 @@ def test_reserved_words_route():
         for w in ["setup", "check", "report", "clean", "relearn"]:
             seen = []
             cli.HANDLERS[w] = lambda args, adb, w=w, seen=seen: seen.append((w, args)) or 7
-            rc, _, _ = run([w, "--x"])
-            check(rc == 7 and seen == [(w, ["--x"])], f"{w} routes to its handler")
+            rc, _, _ = run(["detonate", w, "--x"])
+            check(rc == 7 and seen == [(w, ["--x"])], f"detonate {w} routes to its handler")
             cli.HANDLERS[w] = saved[w]
     finally:
         cli.HANDLERS.update(saved)
 
 
+def test_reserved_word_beats_a_file_of_that_name():
+    saved = dict(cli.HANDLERS)
+    seen = []
+    cli.HANDLERS["check"] = lambda args, adb: seen.append(args) or 7
+    with tempfile.TemporaryDirectory() as d:
+        cwd = os.getcwd()
+        os.chdir(d)
+        try:
+            open("check", "wb").write(b"PK")
+            rc, _, _ = run(["detonate", "check"])
+            check(rc == 7 and seen == [[]], f"detonate check routes to preflight although ./check exists: {rc} {seen}")
+            rc, _, err = run(["detonate", "--family", "x", "check"])
+            check(rc == 2 and "is a command" in err and len(seen) == 1, f"word after flags is refused, not run: {rc} {err!r}")
+        finally:
+            os.chdir(cwd)
+            cli.HANDLERS.update(saved)
+
+
+def test_top_level_words_are_forwarded():
+    for w in ("check", "setup", "report", "clean", "relearn", "batch"):
+        f = FakeAdb([("su", r".", "phone says hi\n\n__rc=0\n")])
+        rc, out, _ = run([w], adb=f)
+        check(rc == 0 and out == "phone says hi\n" and len(f.calls) == 1 and w in f.calls[0][1],
+              f"top-level {w} goes to the phone: {rc} {f.calls}")
+
+
 def test_batch_not_yet():
-    rc, out, err = run(["batch"])
-    check(rc == 2 and "batch arrives in a later version" in out + err, "batch is reserved")
+    rc, out, err = run(["detonate", "batch"])
+    check(rc == 2 and "batch arrives in a later version" in out + err, "detonate batch is reserved")
+
+
+def test_no_argument_prints_help_and_commands():
+    rc, out, _ = run([])
+    check(rc == 0 and out.startswith(HELP_START) and "anubee detonate setup" in out and "anubee detonate check" in out,
+          f"bare anubee: {out[:200]!r}")
+    rc, out, _ = run(["detonate", "--help"])
+    check(all(f"anubee detonate {w}" in out for w in ("setup", "check", "report", "clean", "relearn", "batch")),
+          "detonate --help lists every command")
+
+
+def test_unknown_or_abbreviated_flags_are_usage_errors():
+    saved = cli.runmod.detonate
+    cli.runmod.detonate = lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not run"))
+    try:
+        for argv in (["detonate", "a" * 64, "--minute", "10"], ["detonate", "a" * 64, "--bogus"],
+                     ["detonate", "a" * 64, "extra"]):
+            rc, _, err = run(argv, adb=object())
+            check(rc == 2, f"{argv[2:]} is exit 2, got {rc}")
+    finally:
+        cli.runmod.detonate = saved
 
 
 def test_forward_other_subcommands():
@@ -133,7 +180,11 @@ def main():
     test_detonate_rejects_bad_sample_word()
     test_detonate_wires_to_run_and_maps_exit_codes()
     test_reserved_words_route()
+    test_reserved_word_beats_a_file_of_that_name()
+    test_top_level_words_are_forwarded()
     test_batch_not_yet()
+    test_no_argument_prints_help_and_commands()
+    test_unknown_or_abbreviated_flags_are_usage_errors()
     test_forward_other_subcommands()
     test_forward_marker_edge_cases()
     print(f"test_cli: {checks} checks, {failures} failures")

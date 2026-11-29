@@ -827,7 +827,7 @@ def test_cli_wires_the_four():
         setupmod.relearn_main = lambda cfg, adb, host, apps: seen.update(relearn=apps) or 0
         setupmod.clean_main = lambda cfg, adb, discard=False, **kw: seen.update(clean=discard) or 0
         setupmod.report_main = lambda run_dir, cfg=None: seen.update(report=str(run_dir)) or 0
-        for argv in (["setup"], ["relearn", "com.a.b"], ["clean", "--discard"], ["report", "/x/y"]):
+        for argv in (["detonate", "setup"], ["detonate", "relearn", "com.a.b"], ["detonate", "clean", "--discard"], ["detonate", "report", "/x/y"]):
             captured(cli.main, argv, adb=object())
         check(seen == {"setup": 1, "relearn": ["com.a.b"], "clean": True, "report": "/x/y"}, f"cli wiring: {seen}")
     finally:

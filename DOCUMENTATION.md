@@ -2278,10 +2278,16 @@ does not own (`anubee mod ...`, `anubee lib ...`) is forwarded to the phone's
 detectability firewall is untouched: the tracer it starts is the stealthy
 `triage` bundle.
 
-Commands: `setup`, `check`, `detonate SAMPLE [--family NAME] [--minutes N]
-[--no-grant]`, `report RUN_DIR`, `clean [--discard]`, `relearn [PKG...]`. `batch`
-is reserved and prints that it arrives later. A sample is a path to an APK or an
-archive, or a 64-hex sha256 resolved to `~/anubee-lab/samples/<sha256>.zip`.
+Commands, all under `anubee detonate`: `setup`, `check`, `report RUN_DIR`,
+`clean [--discard]`, `relearn [PKG...]`, `batch` (reserved: prints that it
+arrives in a later version, exit 2) and `SAMPLE [--family NAME] [--minutes N]
+[--no-grant]`. The reserved words are matched before the sample is looked at, so
+a file named `check` in the working directory is never taken for a sample (give
+it a path, `./check`, if it really is one). An unknown or abbreviated option is a
+usage error (exit 2). Any top-level word other than `detonate`, including
+`check` and `setup`, is forwarded to the phone's `anubee`. A sample is a path to
+an APK or an archive, or a 64-hex sha256 resolved to
+`~/anubee-lab/samples/<sha256>.zip`.
 
 ### 8.5.1 One run
 
@@ -2378,10 +2384,12 @@ address; HTTP and other plain TCP get a fixed reply; TLS is logged by server nam
 deadlines everything it reads, and writes JSONL (`~/anubee-lab/fakenet.jsonl`).
 Each run keeps only the slice added during the run as `fakenet.jsonl`.
 
-### 8.5.3 Preflight (`anubee check`)
+### 8.5.3 Preflight (`anubee detonate check`)
 
-Fails closed: an empty, unparseable or ambiguous answer counts as unsafe. Every
-detonate, setup relearn and clean starts with it; `check` prints one
+Fails closed: an empty, unparseable or ambiguous answer counts as unsafe. A
+detonation and `relearn` start with it; `setup` runs it after the Wi-Fi join;
+`clean` never runs it (it must work on a phone the lab check would refuse).
+`check` prints one
 `[ok]`/`[FAIL]`/`[skip]` line per check and exits 0, or 1 when a required check
 failed (2 on a bad `hotspot_mode`). The first failure of `adb` or `root` ends the run
 with no further phone calls.

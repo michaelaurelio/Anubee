@@ -14,7 +14,7 @@
 #                                package, exported service (e.g. .RecordingService)
 #                                and its start action; screencapture-detect skips if unset
 #   ANUBEE_DETONATE_TEST=1       run the detonate-check assertion (needs the lab set up:
-#                                `tools/detonate/anubee setup`); skipped when unset
+#                                `tools/detonate/anubee detonate setup`); skipped when unset
 #
 # WHY each anubee run gets its OWN `su -c`: chaining `am force-stop ...; anubee ...`
 # inside a single `su -c` runs anubee under an intermediate shell in a reduced
@@ -1480,7 +1480,7 @@ test_mark() {
     info "mark OK - two lines, ts_ns $t1 -> $t2"
 }
 
-# detonate-check: the computer-side lab preflight (`anubee check`) must pass on a set-up lab.
+# detonate-check: the computer-side lab preflight (`anubee detonate check`) must pass on a set-up lab.
 # Opt-in: it needs the lab Wi-Fi, jail and fakenet, and it sends two probe packets.
 test_detonate_check() {
     echo "=== detonate-check (lab preflight, opt-in) ==="
@@ -1489,7 +1489,7 @@ test_detonate_check() {
         return 0
     fi
     local out rc
-    out="$("$ROOT/tools/detonate/anubee" check 2>&1)"; rc=$?
+    out="$("$ROOT/tools/detonate/anubee" detonate check 2>&1)"; rc=$?
     [ "$rc" = "0" ] || { echo "$out" >&2; fail "detonate-check: preflight exited $rc (expected 0)"; }
     info "detonate-check OK - $(tail -n 1 <<<"$out")"
 }

@@ -327,8 +327,6 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
   cable.
 - Not built (1c): batch runs, MalwareBazaar fetch, victim play.
 - fakenet has no per-client cap (one shared 256 cap).
-- Command hints printed by preflight/run (`run anubee detonate setup`) name the
-  nested form; the commands are `anubee setup`, `anubee check`, `anubee clean`.
 
 ### Run view: upstream follow-ups from the Desktop Run tab — 2026-11-29
 

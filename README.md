@@ -141,14 +141,16 @@ To read an `anubee mod` run as one page (what the sample did, in order, with the
 **The flow**
 
 ```sh
-tools/detonate/anubee setup                 # once: jail, Wi-Fi, clean-phone baseline (asks questions)
-tools/detonate/anubee check                 # before a session: is the lab isolated?
+tools/detonate/anubee detonate setup        # once: jail, Wi-Fi, clean-phone baseline (asks questions)
+tools/detonate/anubee detonate check        # before a session: is the lab isolated?
 tools/detonate/anubee detonate sample.apk   # or a 64-hex sha256 of ~/anubee-lab/samples/<sha256>.zip
-tools/detonate/anubee report RUN_DIR        # rebuild a run's page later
-tools/detonate/anubee clean                 # put the phone back to the baseline
+tools/detonate/anubee detonate report RUN_DIR   # rebuild a run's page later
+tools/detonate/anubee detonate clean        # put the phone back to the baseline
 ```
 
-`detonate` takes `--minutes N` (default 4), `--family NAME` (names the run folder) and `--no-grant` (skip the automatic permission grants). Each run lands in `~/anubee-lab/runs/<time>-<family>-<sha8>/` with `report.html` inside. After a first setup, `anubee relearn` traces a few preinstalled apps so the page can hide the noise every app on your phone makes.
+`detonate` takes `--minutes N` (default 4), `--family NAME` (names the run folder) and `--no-grant` (skip the automatic permission grants). Each run lands in `~/anubee-lab/runs/<time>-<family>-<sha8>/` with `report.html` inside. After a first setup, `anubee detonate relearn` traces a few preinstalled apps so the page can hide the noise every app on your phone makes.
+
+Every action lives under `anubee detonate` (`setup`, `check`, `report`, `clean`, `relearn`; `batch` is reserved and arrives in a later version). Any other first word, `check` included, is forwarded to the anubee on the phone. A sample file named like a command needs a path prefix (`./check`). `anubee detonate --help` lists them.
 
 **Exit codes of `detonate`**
 
@@ -158,7 +160,7 @@ tools/detonate/anubee clean                 # put the phone back to the baseline
 | 2 | Usage error, or the sample was refused |
 | 3 | Preflight failed: the lab is not isolated, nothing was touched |
 | 4 | Phone not clean or not ready before the run (nothing installed) |
-| 5 | The phone is **not clean** after cleanup: run `anubee clean` |
+| 5 | The phone is **not clean** after cleanup: run `anubee detonate clean` |
 | 6 | Collection failed: the run stays on the phone and the sample is disabled, not removed |
 | 7 | Run error (install or tracer start failed); stopped, collected and cleaned |
 | 130 | Interrupted; stopped, collected and cleaned |

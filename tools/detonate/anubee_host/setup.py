@@ -26,7 +26,7 @@ from .run import (JOIN_TIMEOUT, PKG_RE, SystemClock, _load_findings, collect_run
 
 HERE = Path(__file__).resolve().parent
 PHONE_DIR = HERE.parent / "phone"
-DEFAULT_ANUBEE_BIN = HERE.parents[1] / "build" / "anubee"
+DEFAULT_ANUBEE_BIN = HERE.parents[2] / "build" / "anubee"
 LAB_DIR = "/data/adb/anubee-lab"
 HOOK_PATH = "/data/adb/service.d/anubee-lab-net.sh"
 POLICY_XML = "/data/system/device_policies.xml"
@@ -147,6 +147,7 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
               " ".join(INSTALL_HINT[t] for t in missing), file=sys.stderr)
         return 1
     # 2. lab network settings
+    print("setup: press Enter to keep the [default] value")
     ssid = ask(f"hotspot SSID [{cfg.ssid}]: ").strip() or cfg.ssid
     mode = ask(f"hotspot mode (windows/router) [{cfg.hotspot_mode}]: ").strip().lower() or cfg.hotspot_mode
     if not ssid or "\n" in ssid or "\0" in ssid:

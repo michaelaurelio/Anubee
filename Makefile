@@ -658,7 +658,7 @@ test:
 	$(HOST_CC) -Wall -Wextra -Isrc tests/test_target_registry.c src/common/target_registry.c src/common/maps.c -o $(BUILD)/test_target_registry -lpthread
 	$(BUILD)/test_target_registry
 	sh tests/check_driver_symbols.sh
-	@if command -v python3 >/dev/null 2>&1; then python3 tools/anubee-mcp/test_mod_findings.py; \
+	@if command -v python3 >/dev/null 2>&1; then python3 tools/mod-view/test_mod_findings.py; \
 	 else echo "skip: python3 not available for the mod findings test"; fi
 	sh tests/check_argp_errors.sh
 	@if command -v python3 >/dev/null 2>&1; then python3 tools/detonate/test_adb.py && python3 tools/detonate/test_cli.py && python3 tools/detonate/test_config.py && python3 tools/detonate/test_fakenet.py && python3 tools/detonate/test_jail.py && python3 tools/detonate/test_preflight.py && python3 tools/detonate/test_profiles.py && python3 tools/detonate/test_sample.py && python3 tools/detonate/test_phonestate.py && python3 tools/detonate/test_run.py && python3 tools/detonate/test_setup.py; \

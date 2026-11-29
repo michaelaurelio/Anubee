@@ -43,7 +43,6 @@ static void usage(const char *argv0)
 		"  mod             run a named analyzer: specialized tracing package with its own\n"
 		"                  BPF object. Stealthy or loud depending on the analyzer.\n"
 		"                  `anubee mod --list` lists available analyzers.\n"
-		"  mark            write a timestamped lab-action marker (same clock as the tracers) to a file\n"
 		"\n"
 		"Run '%s <command> --help' for command-specific options.\n",
 		argv0, argv0);

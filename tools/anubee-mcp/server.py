@@ -23,6 +23,7 @@ from typing import Optional
 from mcp.server.fastmcp import FastMCP
 
 import device
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view"))
 import mod_findings
 from trace_store import TraceStore
 

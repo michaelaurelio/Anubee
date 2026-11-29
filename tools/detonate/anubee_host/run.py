@@ -32,7 +32,7 @@ STOP_TRIES = 60
 START_JOIN = 2             # seconds to give the detached start before polling
 JOIN_TIMEOUT = 30          # finalize waits this long for a slow start thread
 HERE = Path(__file__).resolve().parent
-MOD_FINDINGS = HERE.parents[1] / "anubee-mcp" / "mod_findings.py"
+MOD_FINDINGS = HERE.parents[1] / "mod-view" / "mod_findings.py"
 
 
 class DetonateFailed(Exception):

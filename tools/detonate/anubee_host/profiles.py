@@ -44,9 +44,9 @@ import os
 import re
 import sys
 
-_MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "anubee-mcp")
-if _MCP not in sys.path:
-    sys.path.insert(0, _MCP)
+_MOD_VIEW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "mod-view")
+if _MOD_VIEW not in sys.path:
+    sys.path.insert(0, _MOD_VIEW)
 import mod_findings  # noqa: E402
 
 # Partition / vendor segments: dotted, path or underscore-joined anywhere in a key.

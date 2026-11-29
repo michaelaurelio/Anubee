@@ -36,7 +36,7 @@ def test_prop_records_keyed_by_property():
 
 
 
-TD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view", "testdata")
+TD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata")
 
 
 def write(dirpath, name, recs):
@@ -478,7 +478,8 @@ def final_fix_tests(d, fixture, prof, marks, here):
     sout = os.path.join(d, "srv.html")
     args = {"trace": fixture, "profile": pfile, "package": "com.example.sample", "html_out": sout,
             "marks": os.path.join(TD, "sample-run.marks"), "meta": meta_p, "badging": badg_p}
-    pr = subprocess.run([sys.executable, "-I", "-c", SERVER_JS_STUB, os.path.dirname(here), json.dumps(args)],
+    pr = subprocess.run([sys.executable, "-I", "-c", SERVER_JS_STUB,
+                         os.path.join(os.path.dirname(here), "..", "anubee-mcp"), json.dumps(args)],
                         capture_output=True, text=True)
     ok = pr.returncode == 0
     res = json.loads(pr.stdout.strip().splitlines()[-1]) if ok else {}

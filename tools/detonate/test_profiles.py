@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from anubee_host.profiles import build_base_profile, framework_key, merge_profiles  # noqa: E402
 
-sys.path.insert(0, os.path.join(HERE, "..", "anubee-mcp"))
+sys.path.insert(0, os.path.join(HERE, "..", "mod-view"))
 import mod_findings  # noqa: E402
 
 BASE = os.path.join(HERE, "profiles", "base-android-16.json")

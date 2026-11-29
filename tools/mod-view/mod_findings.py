@@ -162,7 +162,7 @@ def load_profile(path):
 # Never-hide list (tools/mod-view/never-hide.json): findings no noise profile may
 # hide. Missing or unreadable -> sections only, so a lost list still keeps a11y
 # and dexload visible.
-_NEVER_HIDE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view", "never-hide.json")
+_NEVER_HIDE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "never-hide.json")
 _NEVER_FALLBACK = {"sections": ["a11y", "dexload"]}
 _never_hide = None
 
@@ -273,7 +273,7 @@ def findings(path, prof, pkg=None):
 # Only network schemes (http, https, ftp, ftps, sftp, ws, wss) are URLs. Idempotent.
 _URL_RE = re.compile(r"(?<![A-Za-z0-9+.\-])((?:https?|hxxps?|ftps?|sftp|wss?))(?:://|\[://\])([^\s\"'<>]*)", re.I)
 _IPV4_ONLY = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
-_TLDS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view", "tlds.txt")
+_TLDS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tlds.txt")
 _tlds = None
 
 
@@ -370,7 +370,7 @@ def render_text(f, width=110):
     return "\n".join(out)
 
 
-VIEW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view")
+VIEW_DIR = os.path.dirname(os.path.abspath(__file__))
 _BADGING_PERM = re.compile(r"^uses-permission(?:-sdk-23)?: name='([^']+)'")
 _SMS_URI = re.compile(r"^content://(sms|mms|mms-sms)(/|$)", re.I)
 _SMS_AUTH = re.compile(r"^(sms|mms|mms-sms)$", re.I)

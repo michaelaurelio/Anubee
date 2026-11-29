@@ -27,10 +27,25 @@ def _one(text):
     return [t if t else "null"]
 
 
+class Unknown(RuntimeError):
+    """The phone did not answer clearly enough to describe its state."""
+
+
+def _third_party(q) -> list:
+    """The third-party packages. An empty `-3` reply is believed only when a non-empty full package list
+    shows the phone was answering; otherwise the state is unknown (an adb hiccup looks like 'no apps')."""
+    pk = [l for l in _lines(q("pm list packages -3")) if l.startswith("package:")]
+    if pk:
+        return pk
+    if not any(l.startswith("package:") for l in _lines(q("pm list packages"))):
+        raise Unknown("the phone's package list is empty or unreadable (pm list packages gave nothing)")
+    return []
+
+
 def snapshot(adb) -> dict:
     q = adb.shell
     return {
-        "packages": [l for l in _lines(q("pm list packages -3")) if l.startswith("package:")],
+        "packages": _third_party(q),
         "device_admins": sorted(set(_ADMIN_RE.findall(q("dumpsys device_policy")))),
         "accessibility": _one(q("settings get secure enabled_accessibility_services")),
         "notif_listeners": _one(q("settings get secure enabled_notification_listeners")),
@@ -106,9 +121,6 @@ def cleanup(adb, pkg, before, after) -> list:
             else:
                 warnings.append(f"{sec} changed and could not be restored (was {old or 'none'})")
     added = [p[len("package:"):] for p in ch.get("packages", {}).get("added", [])]
-    if before.get("packages") == [] and added:
-        warnings.append("the before-snapshot had no packages: not uninstalling anything it did not name")
-        added = []
     if len(added) > MAX_ADDED_UNINSTALL:
         warnings.append(f"{len(added)} packages appeared; refusing a mass uninstall, remove them by hand")
         added = []
@@ -141,7 +153,10 @@ def is_clean(adb, baseline) -> tuple:
     Fails closed: a phone adb does not report as 'device' is never clean."""
     if adb.state() != "device":
         return (False, ["the phone is not reachable over adb (state is not 'device')"])
-    now = snapshot(adb)
+    try:
+        now = snapshot(adb)
+    except Unknown as e:
+        return (False, [str(e)])
     issues = []
     for s, ch in diff(baseline, now).items():
         if ch["added"]:

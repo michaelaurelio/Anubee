@@ -67,12 +67,33 @@ def test_cleanup_warns_when_uninstall_fails():
     check(len(w) == 1 and PKG in w[0], f"warning names the package: {w}")
 
 
-def test_cleanup_empty_before_never_mass_uninstalls():
-    f = make_phone()
-    before = {"packages": []}
+def test_cleanup_with_no_third_party_apps_before_still_removes_droppers():
+    # a pristine phone has no third-party apps; the sample and anything it dropped must still go
+    dropper = "com.example.dropped"
+    f = make_phone(packages={f"package:{PKG}", f"package:{dropper}"})
+    before = phonestate.snapshot(make_phone(packages=set()))
     w = phonestate.cleanup(f, PKG, before, phonestate.snapshot(f))
-    unins = [c for _, c in f.calls if "pm uninstall" in c]
-    check(unins == [f"pm uninstall '{PKG}'"] and any("no packages" in x for x in w), f"only the sample: {unins} {w}")
+    unins = sorted(c for _, c in f.calls if "pm uninstall" in c)
+    check(unins == sorted([f"pm uninstall '{PKG}'", f"pm uninstall '{dropper}'"]) and w == [],
+          f"sample and dropper uninstalled, no skip warning: {unins} {w}")
+
+
+def test_empty_package_list_is_unknown_not_empty():
+    f = make_phone(packages=set())
+    f.script.insert(0, ("shell", r"pm list packages", ""))          # the phone said nothing at all
+    try:
+        phonestate.snapshot(f)
+        check(False, "an empty reply to both package lists must not become 'no apps'")
+    except phonestate.Unknown:
+        check(True, "unknown")
+    ok, issues = phonestate.is_clean(f, {"packages": []})
+    check(not ok and issues, f"is_clean fails closed on an empty reply: {issues}")
+    g = make_phone(packages=set())         # -3 is empty but the full list answers: really no third-party apps
+    check(phonestate.snapshot(g)["packages"] == [], "confirmed empty is empty")
+    ok, issues = phonestate.is_clean(g, phonestate.snapshot(g))
+    check(ok, f"a pristine phone is clean: {issues}")
+    ok, _ = phonestate.is_clean(f, {"packages": ["package:x"]})
+    check(not ok, "unknown is not clean against a non-empty baseline either")
 
 
 def test_hostile_names_are_quoted_or_skipped():

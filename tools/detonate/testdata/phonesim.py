@@ -101,6 +101,7 @@ def make_phone(**over):
 
     script = [
         ("shell", r"pm list packages -3", lambda c: "".join(p + "\n" for p in sorted(st["packages"]))),
+        ("shell", r"pm list packages$", lambda c: "package:android\n" + "".join(p + "\n" for p in sorted(st["packages"]))),
         ("shell", r"dumpsys device_policy", lambda c: "".join(f"  admin={a}\n" for a in st["admins"])),
         ("shell", r"settings get secure enabled_accessibility_services", lambda c: st["a11y"] + "\n"),
         ("shell", r"settings get secure enabled_notification_listeners", lambda c: st["notif"] + "\n"),

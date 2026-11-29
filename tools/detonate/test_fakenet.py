@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Self-asserting tests for fakenet (fake internet: answers, logs, forwards nothing).
 # Run: python3 tools/detonate/test_fakenet.py  (no pytest dependency)
+import io
 import json
 import os
 import random
@@ -19,6 +20,8 @@ from anubee_host import fakenet  # noqa: E402
 checks = 0
 failures = 0
 IP = "192.0.2.1"
+REAL_STDOUT = sys.stdout
+sys.stdout = io.StringIO()      # fakenet echoes every log line to stdout; keep `make test` quiet
 
 
 def check(cond, msg):
@@ -26,7 +29,7 @@ def check(cond, msg):
     checks += 1
     if not cond:
         failures += 1
-        print(f"  FAIL: {msg}")
+        print(f"  FAIL: {msg}", file=REAL_STDOUT)
 
 
 def query(name, qtype, tid=0x1234, flags=0x0100):
@@ -220,6 +223,36 @@ def test_concurrency_cap_sheds_and_counts():
         check(_wait(lambda: lim.active == 0), "slots released after clients close")
 
 
+def test_permit_released_when_the_handler_thread_cannot_start():
+    import contextlib
+    with tempfile.TemporaryDirectory() as d:
+        with contextlib.redirect_stdout(io.StringIO()):
+            servers = fakenet.serve("127.0.0.1", os.path.join(d, "l"), block=False, ports=(0, 0, 0), max_conns=2)
+            try:
+                srv = servers[1]
+                real_start = threading.Thread.start
+
+                def boom(self):
+                    if "process_request" in repr(getattr(self, "_target", "")):
+                        raise RuntimeError("can't start new thread")
+                    return real_start(self)
+                threading.Thread.start = boom
+                try:
+                    for _ in range(5):          # more failures than permits: a leak would shed from the 3rd on
+                        a, b = socket.socketpair()
+                        try:
+                            srv.process_request(a, ("127.0.0.1", 1))
+                        except RuntimeError:
+                            pass
+                        b.close()
+                finally:
+                    threading.Thread.start = real_start
+                check(srv.limiter.active == 0 and srv.limiter.shed == 0,
+                      f"permits returned: active={srv.limiter.active} shed={srv.limiter.shed}")
+            finally:
+                _stop(servers)
+
+
 def test_udp_cap_sheds():
     import io
     import contextlib
@@ -325,5 +358,6 @@ for name, fn in sorted(globals().items()):
         fn()
 
 check(_wait(lambda: threading.active_count() == 1, 10), f"no server threads left: {threading.enumerate()}")
+sys.stdout = REAL_STDOUT
 print(f"{checks - failures}/{checks} checks passed")
 sys.exit(1 if failures else 0)

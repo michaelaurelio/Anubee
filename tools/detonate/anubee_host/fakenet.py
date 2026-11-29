@@ -172,7 +172,13 @@ class _Bounded:
         if self.limiter is not None and not self.limiter.acquire():
             self.shutdown_request(request)
             return
-        super().process_request(request, client_address)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            # the handler thread never started (Thread.start failed), so nothing else will free the permit
+            if self.limiter is not None:
+                self.limiter.release()
+            raise
 
     def process_request_thread(self, request, client_address):
         try:

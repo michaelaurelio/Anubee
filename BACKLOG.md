@@ -335,17 +335,11 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
 - The phone snapshot covers packages, admins, accessibility, notification
   listeners, roles and overlays, but not every setting (install-unknown-apps,
   saved Wi-Fi, private DNS).
-- The Windows no-uplink check reads the connectivity level of the profile the
-  hotspot shares from; it does not prove Windows won't route hotspot clients out
-  through another adapter, and the "a test connection to a real IP fails" proof
-  that bypasses the jail is not built. The real PowerShell output is unverified
-  until the first live check.
-- Setup stores a new keystore password even when the lab keystore already
-  exists, so later re-signs fail (exit 2) until the keystore is deleted and setup
-  re-run.
-- Setup can't switch `hotspot_mode` from router to windows in one go: the host is
-  built from the mode already in `lab.json`, so the uplink gate refuses until the
-  file is edited by hand (fails closed).
+- The no-uplink probe uses two fixed public addresses (ICMP + TCP 443): an
+  uplink that blocks both but passes other traffic would pass. The Windows
+  hotspot automation has no way to make the hotspot offline by itself; on a
+  laptop whose own Wi-Fi has internet, `check` refuses until the laptop is
+  offline or a router with no WAN cable is used.
 
 ### Run view: upstream follow-ups from the Desktop Run tab — 2026-11-29
 

@@ -2363,16 +2363,21 @@ flowchart LR
 1. **No-uplink Wi-Fi.** The phone joins a network that has no route to the
    internet (the Windows hotspot sharing an unplugged connection, or a router with
    the WAN cable out). This layer alone covers the window before the jail is up,
-   so it is proven rather than assumed, by the fatal `no uplink` check that
-   setup and `check` both run. Windows mode: `hotspot.ps1 uplink` finds the
-   connection profile the hotspot shares from (the one named `Ethernet`, the
-   same lookup `start` uses) and reads its `GetNetworkConnectivityLevel()`; only
-   `None` or `LocalAccess` passes. `InternetAccess`, `ConstrainedInternetAccess`,
-   no profile, extra output or any unclear answer refuses. Router mode: nothing
-   on the computer can see the router's WAN, so setup asks once for a typed `yes`
-   ("the router has no WAN/internet cable") and stores `router_attested: true`
-   plus `router_attested_at` in `lab.json`; `check` prints it as the `no uplink`
-   line and refuses when it is missing.
+   so it is proven rather than assumed, by the fatal `no uplink` check in
+   `check` (setup runs `check` after the join). The proof is a test from the
+   phone, not a setting: `lab-net.sh probe` opens root-only holes in the jail to
+   two public addresses (`1.1.1.1` and `2606:4700:4700::1111`, ICMP and TCP 443,
+   plus a nat exemption so the TCP probe is not redirected to fakenet), tries
+   them, and closes the holes again, all under the jail lock. Any answer means
+   the Wi-Fi reaches the internet: the check refuses and, in Windows mode, stops
+   the hotspot. No clear verdict refuses too. The probe runs only after every
+   other fatal check, the jail included, has passed, and before the leak probes.
+   Windows settings prove nothing here: Windows can route hotspot clients out
+   through any connection that has internet, whatever the hotspot shares from
+   (seen on the lab laptop: sharing from an unplugged `Ethernet` still reached
+   the internet through the laptop's Wi-Fi). Router mode also needs a typed `yes`
+   at setup ("the router has no WAN/internet cable"), stored as
+   `router_attested: true` plus `router_attested_at` in `lab.json`.
 2. **Phone jail** (`phone/lab-net.sh`, installed under `/data/adb/anubee-lab`).
    Every DNS and TCP packet leaving on Wi-Fi is redirected (DNAT) to fakenet on
    the lab address; everything else, on every interface except loopback and for
@@ -2412,12 +2417,12 @@ with no further phone calls.
 | `mobile_data` | no `mobile_data*` setting is on |
 | `bluetooth` | `bluetooth_on` is off |
 | `tethering`, `usb tethering` | no Wi-Fi or USB tethering, and `sys.usb.config` readable without rndis/ncm |
-| `no uplink` | Windows: the hotspot's source connection reports `None` or `LocalAccess`; router: the setup attestation is stored |
 | `hotspot` | the lab address is up (started if not; skipped in router mode) |
 | `fakenet` | listening on the lab address (started if not) |
 | `wifi` | connected to the configured SSID with the supplicant COMPLETED |
 | `uplink route` | the default route to a public address leaves by the lab Wi-Fi interface |
 | `jail` | no off-flag, and `lab-net.sh check` passes (rules present, first in chain) |
+| `no uplink` | (after every other fatal check) `lab-net.sh probe`: test traffic to two public addresses, let through root-only holes in the jail, gets no answer; router mode also needs the setup attestation. Internet found in Windows mode: the hotspot is stopped |
 | `leak probe: fakenet` | a test TCP connection to a public address reaches fakenet |
 | `leak probe: ping` | a ping to a public address is blocked |
 | `anubee` | the phone binary is executable |
@@ -2482,8 +2487,10 @@ missing or unreadable device layer is a warning and the base alone is used.
 1. Checks the host tools (including `keytool`); asks for the SSID and hotspot
    mode; in Windows mode finds the Windows python with `where.exe python` and
    asks you to confirm or type a path (`python_win`); in router mode asks for
-   the no-WAN attestation; refuses unless the `no uplink` check passes; saves
-   `lab.json`. All of this happens before the phone is touched.
+   the no-WAN attestation; saves `lab.json`. All of this happens before the
+   phone is touched. The host follows the mode chosen here, so switching between
+   router and windows needs no hand edit. The no-uplink proof comes later, in the
+   `check` after the join.
 2. Creates `/data/adb/anubee-lab` (0700), pushes the phone `anubee`, the jail
    scripts, `lab.conf` and the boot hook, and starts the watchdog if none runs.
 3. Clears the off-flag and turns the jail on, verifying it. **It will not join

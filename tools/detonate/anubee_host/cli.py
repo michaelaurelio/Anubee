@@ -4,7 +4,7 @@ import os
 import re
 import sys
 
-from . import config, preflight, run as runmod
+from . import config, preflight, run as runmod, setup as setupmod
 from .adb import Adb, phone_cmd
 
 HELP_TEXT = ("run a suspicious app safely on the lab phone and get a timeline page of what it did. "
@@ -36,9 +36,39 @@ def _check(args, adb) -> int:
     return preflight.check_main(adb if adb is not None else Adb(), cfg, host)
 
 
-# word -> handler(args: list[str], adb: Adb) -> int ; later tasks replace these
+def _lab(who, adb):
+    cfg = config.load()
+    host = _host(cfg, who)
+    return (cfg, host, adb if adb is not None else Adb()) if host is not None else None
+
+
+def _setup(args, adb) -> int:
+    lab = _lab("setup", adb)
+    return 2 if lab is None else setupmod.setup_main(lab[0], lab[2], lab[1])
+
+
+def _relearn(args, adb) -> int:
+    lab = _lab("relearn", adb)
+    return 2 if lab is None else setupmod.relearn_main(lab[0], lab[2], lab[1], args or None)
+
+
+def _clean(args, adb) -> int:
+    if any(a != "--discard" for a in args):
+        print("usage: anubee clean [--discard]   (--discard deletes an uncollected run on the phone)", file=sys.stderr)
+        return 2
+    return setupmod.clean_main(config.load(), adb if adb is not None else Adb(), discard="--discard" in args)
+
+
+def _report(args, adb) -> int:
+    if len(args) != 1:
+        print("usage: anubee report RUN_DIR", file=sys.stderr)
+        return 2
+    return setupmod.report_main(args[0], config.load())
+
+
+# word -> handler(args: list[str], adb: Adb) -> int
 HANDLERS = {w: _not_yet(w) for w in RESERVED}
-HANDLERS["check"] = _check
+HANDLERS.update(check=_check, setup=_setup, relearn=_relearn, clean=_clean, report=_report)
 
 
 # status marker on its own line; the bare echo guarantees it starts a line even
@@ -90,9 +120,13 @@ def _detonate(args, adb) -> int:
     host = _host(cfg, "detonate")
     if host is None:
         return 2
+    extra = {}
+    ks = config.read_secret("keystore", cfg.profile_dir)   # else run.py's lab default applies
+    if ks:
+        extra["ks_pass"] = ks
     try:
         d = runmod.detonate(s, cfg, adb if adb is not None else Adb(), host, minutes=ns.minutes,
-                            grant=not ns.no_grant, family=ns.family)
+                            grant=not ns.no_grant, family=ns.family, **extra)
     except runmod.DetonateFailed as e:
         print(f"anubee detonate: {e}", file=sys.stderr)
         if e.run_dir:

@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0
 """Layered noise profiles: a base Android layer plus a device layer become one
 profile. Stdlib only; the format is the mod run view's profile (version 1)."""
+import json
+import os
+from pathlib import Path
 
 PROFILE_VERSION = 1
 
@@ -169,3 +172,20 @@ def main(argv):
 
 if __name__ == "__main__":
     main(sys.argv[1:])
+
+
+BASE_PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "base-android-16.json"
+
+
+def load_merged(profile_dir):
+    """(profile, name, warnings): the base profile plus <profile_dir>/noise-device.json when it is readable."""
+    layers = [json.loads(BASE_PROFILE.read_text())]
+    name, warns = "base Android 16", []
+    dev = Path(os.path.expanduser(str(profile_dir))) / "noise-device.json"
+    if dev.exists():
+        try:
+            layers.append(json.loads(dev.read_text()))
+            name += " + device layer"
+        except ValueError as e:
+            warns.append(f"device noise layer ignored: {e}")
+    return merge_profiles(*layers, name=name), name, warns

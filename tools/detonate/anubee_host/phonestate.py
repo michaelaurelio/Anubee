@@ -125,8 +125,20 @@ def cleanup(adb, pkg, before, after) -> list:
     return warnings
 
 
+def quarantine(adb, pkg) -> list:
+    """When evidence could not be collected: stop the sample and disable it, never uninstall it."""
+    if not pkg or not _PKG_RE.match(pkg):
+        return [f"cannot quarantine a package with an odd or unknown name: {pkg!r}"]
+    adb.shell(f"am force-stop {sh_quote(pkg)}")
+    adb.su(f"pm disable-user --user 0 {sh_quote(pkg)}")
+    return []
+
+
 def is_clean(adb, baseline) -> tuple:
-    """(clean, issues): the live phone against the stored clean baseline."""
+    """(clean, issues): the live phone against the stored clean baseline.
+    Fails closed: a phone adb does not report as 'device' is never clean."""
+    if adb.state() != "device":
+        return (False, ["the phone is not reachable over adb (state is not 'device')"])
     now = snapshot(adb)
     issues = []
     for s, ch in diff(baseline, now).items():

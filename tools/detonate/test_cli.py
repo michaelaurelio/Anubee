@@ -40,6 +40,8 @@ HELP_START = ("run a suspicious app safely on the lab phone and get a timeline p
 def test_help_text():
     rc, out, _ = run(["detonate", "--help"])
     check(rc == 0 and out.startswith(HELP_START), f"help starts verbatim: {out[:80]!r}")
+    rc, out, _ = run(["detonate", "--help"])
+    check(all(x in out for x in ("exit codes", "7 run error", "130 interrupted")), "help documents exit codes incl. 7 and 130")
 
 
 def test_detonate_rejects_bad_sample_word():

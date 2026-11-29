@@ -27,7 +27,7 @@ def make_phone(**over):
         "install_adds": {f"package:{PKG}"}, "install_admin": None, "install_ok": True,
         "leftover": False, "alive": True, "stuck": False, "started": True,
         "files": {"run.jsonl": b'{"type":"x"}\n', "run.jsonl.marks": b"m\n", "console.log": b"stealthy: net\n"},
-        "payloads": {"a.bin": b"payload"}, "tar_rc": 0, "uninstall_ok": True, "relaunch": False,
+        "payloads": {"a.bin": b"payload"}, "tar_rc": 0, "state": "device", "pidfile": True, "grep_miss": 0, "uninstall_ok": True, "relaunch": False,
     }
     st.update(over)
 
@@ -65,7 +65,13 @@ def make_phone(**over):
         return ""
 
     def alive(cmd):
-        return "alive\n" if st["alive"] and st["started"] else ""
+        return "y\n" if st["alive"] and st["started"] else "n\n"
+
+    def grep(cmd):
+        if st["grep_miss"] > 0:
+            st["grep_miss"] -= 1
+            return "n\n"
+        return "y\n" if st["started"] else "n\n"
 
     def tar_out(cmd, sink=None):
         return None
@@ -92,7 +98,8 @@ def make_phone(**over):
         ("shell", r"settings delete secure enabled_notification_listeners", lambda c: st.update(notif="null") or ""),
         ("shell", r"settings put secure accessibility_enabled", lambda c: ""),
         ("shell", r"pm uninstall", uninstall),
-        ("shell", r"getprop ro\.product\.model", "Test Phone\n"),
+        ("state", r"", lambda c: st["state"]),
+        ("shell", r"getprop ro.product.model", "Test Phone\n"),
         ("shell", r"getprop ro\.build\.version\.release", "16\n"),
         ("shell", r"am force-stop", ""),
         ("shell", r"resolve-activity", lambda c: "com.example.sample/.Main\n"),
@@ -111,14 +118,15 @@ def make_phone(**over):
         ("su", r"dpm remove-active-admin", rm_admin),
         ("su", r"pm disable-user", ""),
         ("su", r"pm install", install),
-        ("su", r"test -e .*run\.jsonl", lambda c: "y\n" if st["leftover"] else ""),
+        ("su", r"test -e .*run\.jsonl", lambda c: "y\n" if st["leftover"] else "n\n"),
+        ("su", r"test -s .*anubee\.pid", lambda c: "y\n" if st["pidfile"] else "n\n"),
         ("su", r"mkdir -p", ""),
         ("su", r"rm -f .*s\.apk", ""),
-        ("su", r"grep -qs", lambda c: "y\n" if st["started"] else ""),
+        ("su", r"grep -qs", grep),
         ("su", r"kill -0", alive),
         ("su", r"kill -INT", kill_int),
-        ("su", r"pidof anubee", lambda c: "999\n" if st["alive"] and st["started"] else ""),
-        ("su", r"test -d .*payloads", lambda c: "y\n" if st["payloads"] else ""),
+        ("su", r"pidof anubee", lambda c: "999\n" if st["alive"] and st["started"] else "none\n"),
+        ("su", r"test -d .*payloads", lambda c: "y\n" if st["payloads"] else "n\n"),
         ("su", r"find .*payloads.* -type f", lambda c: f"{len(st['payloads'])}\n"),
         ("su", r"tail -n 5", "tail\n"),
         ("su", r"'/data/local/tmp/anubee' 'mark'", ""),

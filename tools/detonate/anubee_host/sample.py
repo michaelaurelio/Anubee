@@ -90,28 +90,26 @@ def _walk_checked(dest: Path) -> list:
 
 def _extract_archive(archive: Path, dest: Path, password, runner):
     dest.mkdir(parents=True, exist_ok=True)
-    seven = archive.suffix.lower() == ".7z"
     encrypted = False
-    if not seven:
-        try:
-            with zipfile.ZipFile(archive) as z:
-                infos = z.infolist()
-                _check_listing(infos)
-                encrypted = any(i.flag_bits & 1 for i in infos)
-                if not encrypted:
-                    root = os.path.realpath(dest)
-                    for i in infos:
-                        if i.is_dir():
-                            continue
-                        target = os.path.realpath(os.path.join(dest, i.filename))
-                        if not target.startswith(root + os.sep):
-                            raise SampleError(f"unsafe member name in archive: {i.filename!r}")
-                        os.makedirs(os.path.dirname(target), exist_ok=True)
-                        with z.open(i) as src, open(target, "wb") as out:
-                            shutil.copyfileobj(src, out)
-        except zipfile.BadZipFile as e:
-            raise SampleError(f"not a readable zip: {e}")
-    if seven or encrypted:
+    try:
+        with zipfile.ZipFile(archive) as z:
+            infos = z.infolist()
+            _check_listing(infos)
+            encrypted = any(i.flag_bits & 1 for i in infos)
+            if not encrypted:
+                root = os.path.realpath(dest)
+                for i in infos:
+                    if i.is_dir():
+                        continue
+                    target = os.path.realpath(os.path.join(dest, i.filename))
+                    if not target.startswith(root + os.sep):
+                        raise SampleError(f"unsafe member name in archive: {i.filename!r}")
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with z.open(i) as src, open(target, "wb") as out:
+                        shutil.copyfileobj(src, out)
+    except zipfile.BadZipFile as e:
+        raise SampleError(f"not a readable zip: {e}")
+    if encrypted:
         try:
             rc, out = _run(runner, ["7z", "x", f"-p{password}", f"-o{dest}", "-y", os.path.abspath(archive)])
         except OSError as e:
@@ -144,19 +142,27 @@ def prepare(sample, tmp: Path, password="infected", *, runner=subprocess.run, sa
     if ext == ".apk":
         apk = tmp / "sample.apk"
         shutil.copyfile(src, apk)
-    elif ext in (".zip", ".7z"):
+    elif ext == ".zip":
         files = _extract_archive(src, tmp / "extract", password, runner)
         apks = [f for f in files if f.suffix.lower() == ".apk"]
         if len(apks) != 1:
             raise SampleError(f"the archive must hold exactly one .apk, found {len(apks)}")
         apk = apks[0]
     else:
-        raise SampleError("a sample is a .apk, a .zip or .7z holding one, or a 64-hex sha256")
+        raise SampleError("a sample is a .apk, a .zip holding one, or a 64-hex sha256")
     h = hashlib.sha256()
     with open(apk, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     sha = h.hexdigest()
+    if SHA256_RE.match(str(sample)) and not os.path.exists(str(sample)):
+        want = str(sample).lower()
+        zh = hashlib.sha256()
+        with open(src, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                zh.update(chunk)
+        if want not in (sha, zh.hexdigest()):
+            raise SampleError(f"sha256 mismatch: the file for {want[:12]} holds a different sample")
     pkg, badging = _badging(runner, apk)
     resigned = False
     try:

@@ -111,6 +111,40 @@ def test_exec_stderr_kept_off_the_stream():
     check(buf.getvalue() == "", "no message when status is 0")
 
 
+def test_timeouts():
+    from anubee_host.adb import AdbTimeout
+    r = Runner()
+    a = Adb(runner=r)
+    a.shell("x"); a.exec_in("x", io.BytesIO(b"")); a.exec_out("x", io.BytesIO()); a.pull("/r", "/l"); a.state()
+    t = [kw.get("timeout") for _, kw in r.calls]
+    check(t[0] == 120 and t[4] == 120 and t[1] > 120 and t[2] > 120 and t[3] > 120, f"default timeouts {t}")
+    r = Runner()
+    Adb(runner=r, timeout=5, long_timeout=50).shell("x")
+    Adb(runner=r, timeout=5, long_timeout=50).pull("/r", "/l")
+    check([kw["timeout"] for _, kw in r.calls] == [5, 50], "configurable")
+    r = Runner()
+    Adb(runner=r).shell("x", timeout=7)
+    check(r.calls[0][1]["timeout"] == 7, "per-call override")
+
+    def hang(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+    for fn in (lambda a: a.shell("x"), lambda a: a.su("x"), lambda a: a.exec_in("x", io.BytesIO()),
+               lambda a: a.exec_out("x", io.BytesIO()), lambda a: a.pull("/r", "/l")):
+        try:
+            fn(Adb(runner=hang))
+            check(False, "timeout swallowed")
+        except AdbTimeout:
+            check(True, "")
+    # real kill: a benign sleeping child is killed by the timeout, quickly
+    import time
+    t0 = time.time()
+    try:
+        Adb(runner=lambda argv, **kw: subprocess.run(["sleep", "30"], **kw), timeout=0.3).shell("x")
+        check(False, "no timeout")
+    except AdbTimeout:
+        check(time.time() - t0 < 5, "child killed on timeout")
+
+
 def test_fakeadb():
     f = FakeAdb([("su", r"^id", "uid=0\n"), ("pull", r"run\.jsonl", True)])
     check(f.su("id -u") == "uid=0\n", "scripted su reply")
@@ -131,6 +165,7 @@ def main():
     test_adb_argv_and_stripping()
     test_exec_pull_state()
     test_exec_stderr_kept_off_the_stream()
+    test_timeouts()
     test_fakeadb()
     print(f"test_adb: {checks} checks, {failures} failures")
     return 1 if failures else 0

@@ -88,6 +88,30 @@ def test_is_clean_reports_extra_package():
     check(not ok and any("evil.extra" in i for i in issues), f"dirty: {issues}")
 
 
+def test_is_clean_fails_closed_when_phone_not_a_device():
+    base = phonestate.snapshot(make_phone())
+    ok, issues = phonestate.is_clean(make_phone(state="unknown"), base)
+    check(not ok and issues, f"not clean when adb state is not device: {issues}")
+    ok, _ = phonestate.is_clean(make_phone(state=""), base)
+    check(not ok, "empty state fails closed")
+    ok, _ = phonestate.is_clean(make_phone(), base)
+    check(ok, "device state and matching snapshot is clean")
+
+
+def test_quarantine_disables_instead_of_uninstalling():
+    f = make_phone()
+    w = phonestate.quarantine(f, PKG)
+    cmds = [c for _, c in f.calls]
+    check(any(c == f"am force-stop '{PKG}'" for c in cmds) and any(f"pm disable-user --user 0 '{PKG}'" in c for c in cmds),
+          f"force-stop then disable-user: {cmds}")
+    check(not any("uninstall" in c for c in cmds) and w == [], "no uninstall, no warnings")
+    f = make_phone()
+    w = phonestate.quarantine(f, "a';reboot;'")
+    check(not f.calls and w, "hostile name: nothing run, warned")
+    w = phonestate.quarantine(make_phone(), None)
+    check(w, "unknown package warned")
+
+
 def test_baseline_roundtrip():
     with tempfile.TemporaryDirectory() as d:
         check(phonestate.load_baseline(d) is None, "missing -> None")

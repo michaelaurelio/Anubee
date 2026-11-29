@@ -212,21 +212,60 @@ def test_unreadable_manifest_pkg_none():
         check(p.pkg is None, "hostile package name from aapt is dropped")
 
 
-def test_sha_lookup_uses_samples_dir():
+def test_sha_lookup_uses_samples_dir_and_verifies_hash():
+    import hashlib
     with tempfile.TemporaryDirectory() as d:
         sd, tmp = Path(d) / "samples", Path(d) / "tmp"
         sd.mkdir()
         tmp.mkdir()
         make_apk(Path(d) / "i.apk")
-        sha = "ab" * 32
-        make_zip(sd / f"{sha}.zip", {"i.apk": (Path(d) / "i.apk").read_bytes()})
-        p = sample.prepare(sha, tmp, runner=Tools(), samples_dir=sd)
-        check(p.apk.name == "i.apk", "sha resolved to <samples>/<sha>.zip")
+        apk_sha = hashlib.sha256((Path(d) / "i.apk").read_bytes()).hexdigest()
+        make_zip(sd / f"{apk_sha}.zip", {"i.apk": (Path(d) / "i.apk").read_bytes()})
+        p = sample.prepare(apk_sha, tmp, runner=Tools(), samples_dir=sd)
+        check(p.apk.name == "i.apk" and p.sha256 == apk_sha, "sha resolved to <samples>/<sha>.zip, apk hash matches")
+        zip_sha = hashlib.sha256((sd / f"{apk_sha}.zip").read_bytes()).hexdigest()
+        (sd / f"{apk_sha}.zip").rename(sd / f"{zip_sha}.zip")
         try:
             sample.prepare("cd" * 32, tmp, runner=Tools(), samples_dir=sd)
             check(False, "missing sha accepted")
         except sample.SampleError:
             check(True, "")
+        # a file named for one hash but holding another sample is refused
+        (sd / f"{'ab' * 32}.zip").write_bytes((sd / f"{zip_sha}.zip").read_bytes())
+        tmp2 = Path(d) / "tmp2"
+        tmp2.mkdir()
+        try:
+            sample.prepare("ab" * 32, tmp2, runner=Tools(), samples_dir=sd)
+            check(False, "hash mismatch accepted")
+        except sample.SampleError as e:
+            check("sha256" in str(e), f"mismatch refused: {e}")
+
+
+def test_7z_input_refused():
+    with tempfile.TemporaryDirectory() as d:
+        z, tmp = Path(d) / "s.7z", Path(d) / "tmp"
+        tmp.mkdir()
+        make_zip(z, {"i.apk": b"x"})        # a perfectly extractable zip, but .7z input is not supported
+        t = Tools()
+        try:
+            sample.prepare(z, tmp, runner=t)
+            check(False, ".7z accepted")
+        except sample.SampleError:
+            check(not any(c[0] == "7z" for c in t.calls), "refused without running 7z")
+
+
+def test_encrypted_zip_hostile_members_checked_before_7z():
+    for name in ("../evil.apk", "/abs.apk"):
+        with tempfile.TemporaryDirectory() as d:
+            z, tmp = Path(d) / "s.zip", Path(d) / "tmp"
+            tmp.mkdir()
+            make_zip(z, {name: b"x"}, encrypted=True)
+            t = Tools()
+            try:
+                sample.prepare(z, tmp, runner=t)
+                check(False, f"{name} accepted")
+            except sample.SampleError:
+                check(not any(c[0] == "7z" for c in t.calls), f"{name}: 7z never ran")
 
 
 def test_sample_never_written_outside_tmp():
@@ -241,6 +280,30 @@ def test_sample_never_written_outside_tmp():
         after = tree(d) - tree(tmp)
         check(before == after, f"only tmp changed: {after - before}")
         check(tree(tmp) != set(), "tmp has the work files")
+
+
+def test_apk_repair_caps_inflate():
+    from anubee_host import apk_repair
+    seen = []
+    real = apk_repair.zlib.decompressobj
+
+    class Spy:
+        def __init__(self):
+            self.o = real(-15)
+
+        def decompress(self, data, max_length=0):
+            seen.append(max_length)
+            return self.o.decompress(data, max_length)
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = Path(d) / "a.apk", Path(d) / "b.apk"
+        with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("classes.dex", b"A" * 5000)
+        apk_repair.zlib.decompressobj = lambda wbits: Spy()
+        try:
+            apk_repair.repair(src, dst)
+        finally:
+            apk_repair.zlib.decompressobj = real
+    check(seen and all(0 < m <= 5000 for m in seen), f"inflate bounded by the entry size: {seen}")
 
 
 def test_apk_repair_roundtrip():

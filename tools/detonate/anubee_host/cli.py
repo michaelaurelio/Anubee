@@ -74,6 +74,10 @@ def _detonate(args, adb) -> int:
         print(HELP_TEXT)
         print("\nusage: anubee detonate SAMPLE [--family NAME] [--minutes N] [--no-grant]")
         print("       (SAMPLE is a path or a 64-hex sha256)")
+        print("\nexit codes: 0 ok; 2 usage or sample refused; 3 preflight failed; 4 phone not clean or not ready"
+              " before the run;\n  5 phone not clean after cleanup; 6 collect failed (run kept on the phone,"
+              " sample disabled);\n  7 run error; 130 interrupted (stopped, collected and cleaned)."
+              " Precedence: 6 > 5 > 7 > 130.")
         return 0
     s = ns.sample
     if not s or not (os.path.isfile(s) or SHA256_RE.match(s)):

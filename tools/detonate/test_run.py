@@ -14,7 +14,9 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "testdata"))
+import signal  # noqa: E402
 from anubee_host import phonestate, run  # noqa: E402
+from anubee_host.adb import AdbTimeout  # noqa: E402
 from anubee_host.adb import sh_quote  # noqa: E402
 from anubee_host.config import LabConfig  # noqa: E402
 from phonesim import PKG, make_phone, make_tar  # noqa: E402
@@ -112,6 +114,8 @@ def test_happy_path_and_phone_command_order():
         check(f"package={PKG}" in meta and "device=Test Phone" in meta and "android=16" in meta and "stopped=" in meta
               and "aborted" not in meta and "infected" not in meta and "anubeelab" not in meta, f"meta: {meta}")
         check(w.opened == [rd / "report.html"], "report opened")
+        check(not any("pm install" in c and " -r" in c for c in w.cmds()), "plain pm install, no -r")
+        check((rd / "payloads" / "a.bin").stat().st_mode & 0o777 == 0o600, "payload file is 0600")
         check("<html" in (rd / "report.html").read_text().lower(), "report is html")
 
 
@@ -145,16 +149,22 @@ def test_no_grant_flag():
         check(marks_in(w.cmds("su")) == ["launch", "stop"], f"marks: {marks_in(w.cmds('su'))}")
 
 
-def test_collect_failure_keeps_phone_copy():
+def test_collect_failure_keeps_phone_copy_and_quarantines():
     with tempfile.TemporaryDirectory() as d:
         w = World(d, tar_rc=1)
         rd, err, _ = w.go()
         check(isinstance(err, run.DetonateFailed) and err.code == 6, f"exit 6: {err}")
-        check(not any("rm -rf" in c for c in w.cmds()), "no rm -rf on the phone")
+        text = w.cmds()
+        check(not any("rm -rf" in c for c in text), "no rm -rf on the phone")
         check(w.phone.st["files"] != {}, "phone copy kept")
+        check(not any("uninstall" in c for c in text), "sample NOT uninstalled")
+        i_stop = next(i for i, c in enumerate(text) if f"am force-stop '{PKG}'" in c and i > text.index(next(x for x in text if "kill -INT" in x)))
+        i_dis = next(i for i, c in enumerate(text) if f"pm disable-user --user 0 '{PKG}'" in c)
+        check(i_stop < i_dis, "force-stop then disable-user")
+        check(f"package:{PKG}" in w.phone.st["packages"], "sample still on the phone, disabled")
+        check((err.run_dir / "after.txt").exists() and (err.run_dir / "state-changes.diff").exists(), "after snapshot and diff still taken")
         meta = (err.run_dir / "meta.txt").read_text()
-        check("aborted=collect" in meta, f"meta: {meta}")
-        check(any("pm uninstall" in c for c in w.cmds()), "sample still uninstalled")
+        check("aborted=collect" in meta and "dirty" not in meta, f"meta: {meta}")
         check(not (err.run_dir / "report.html").exists(), "no report from a partial collect")
 
 
@@ -197,7 +207,8 @@ def test_interrupt_runs_full_stop():
                 fired.append(1)
                 raise KeyboardInterrupt
         rd, err, stderr = w.go(clock=Clock(on_sleep))
-        check(err is None and rd is not None, f"interrupted run still completes: {err}")
+        check(isinstance(err, run.DetonateFailed) and err.code == 130, f"interrupted -> 130 after finalize: {err}")
+        rd = err.run_dir
         text = w.cmds()
         check(marks_in(w.cmds("su")) == ["launch", "stop"], f"marks: {marks_in(w.cmds('su'))}")
         for rx in (r"kill -INT", r"run\.jsonl.* ->", r"pm uninstall", r"rm -rf"):
@@ -317,7 +328,8 @@ def test_install_failure_still_cleans_and_verifies():
     with tempfile.TemporaryDirectory() as d:
         w = World(d, install_ok=False)
         rd, err, _ = w.go()
-        check(isinstance(err, RuntimeError) and "install" in str(err), f"{err}")
+        check(isinstance(err, run.DetonateFailed) and err.code == 7 and err.run_dir, f"run error 7 with a run dir: {err}")
+        check("aborted=install" in (err.run_dir / "meta.txt").read_text(), "meta names the phase")
         text = w.cmds()
         check(not any("kill -INT" in c for c in text) and any("rm -rf" in c for c in text), "no stop, but cleaned")
         check(sum("pm list packages" in c for c in text) >= 4, "verify ran")
@@ -329,7 +341,9 @@ def test_anubee_stuck_after_sigint_keeps_everything():
         rd, err, stderr = w.go()
         check(isinstance(err, run.DetonateFailed) and err.code == 6, f"{err}")
         check(not any("rm -rf" in c for c in w.cmds()) and not any("run.jsonl ->" in c for c in w.cmds()), "nothing pulled or deleted")
-        check("still running" in stderr, "says why")
+        check("still be running" in stderr, "says why")
+        check(any(f"pm disable-user --user 0 '{PKG}'" in c for c in w.cmds()) and not any("uninstall" in c for c in w.cmds()),
+              "disabled, not uninstalled")
 
 
 def test_device_layer_named_in_report_profile():
@@ -377,6 +391,209 @@ def test_opener_failure_not_fatal():
             rd = run.detonate(w.sample, w.cfg, w.phone, object(), minutes=1, clock=Clock(), runner=w.tools,
                               opener=bad, check=lambda *a: 0)
         check((rd / "report.html").exists(), "opener failure ignored")
+
+
+def _override(w, method, rx, reply):
+    w.phone.script.insert(0, (method, rx, reply))
+
+
+def test_tracer_did_not_start_still_runs_stop_path():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d, started=False)
+        rd, err, _ = w.go()
+        text = w.cmds()
+        check(isinstance(err, run.DetonateFailed) and err.code == 7, f"exit 7: {err}")
+        check(any("kill -INT" in c for c in text) and any("pidof anubee" in c for c in text), "stop path ran")
+        check("aborted=start" in (err.run_dir / "meta.txt").read_text(), "meta phase start")
+        check(any("pm uninstall" in c for c in text) and PKG not in str(w.phone.st["packages"]), "uninstalled normally")
+
+
+def test_ctrl_c_during_start_poll_with_live_tracer_deletes_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d, grep_miss=50, stuck=True)
+        fired = []
+
+        def on_sleep(s):
+            if s == 1 and not fired:
+                fired.append(1)
+                raise KeyboardInterrupt
+        rd, err, stderr = w.go(clock=Clock(on_sleep))
+        text = w.cmds()
+        check(isinstance(err, run.DetonateFailed) and err.code == 6, f"stuck tracer -> 6: {err}")
+        check(any("kill -INT" in c for c in text), "SIGINT sent although we never saw it start")
+        check(not any("rm -rf" in c for c in text) and not any("uninstall" in c for c in text), "nothing deleted")
+        check(any("disable-user" in c for c in text), "sample disabled")
+
+
+def test_ctrl_c_during_start_poll_with_clean_stop_cleans_up():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d, grep_miss=50)
+        fired = []
+
+        def on_sleep(s):
+            if s == 1 and not fired:
+                fired.append(1)
+                raise KeyboardInterrupt
+        rd, err, _ = w.go(clock=Clock(on_sleep))
+        check(isinstance(err, run.DetonateFailed) and err.code == 130, f"130: {err}")
+        check(any("kill -INT" in c for c in w.cmds()) and w.phone.st["files"] == {}, "stopped and cleaned")
+
+
+def test_empty_replies_fail_closed():
+    cases = [
+        ("payload presence", r"test -d .*payloads", 6, True),
+        ("payload count", r"find .*payloads", 6, True),
+        ("payload count garbage", r"find .*payloads", 6, True),
+        ("pidof anubee", r"pidof anubee", 6, True),
+        ("leftover check", r"test -e .*run\.jsonl", 4, False),
+    ]
+    for name, rx, code, _ in cases:
+        with tempfile.TemporaryDirectory() as d:
+            w = World(d)
+            _override(w, "su", rx, "" if "garbage" not in name else "lots\n")
+            rd, err, _ = w.go()
+            check(isinstance(err, run.DetonateFailed) and err.code == code, f"{name}: empty -> exit {code}: {err}")
+            check(not any("rm -rf" in c for c in w.cmds()), f"{name}: no rm -rf")
+            check(not any("uninstall" in c for c in w.cmds()) or code == 4, f"{name}: nothing uninstalled when evidence is unsure")
+
+
+def test_empty_kill0_keeps_waiting():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        clock = Clock()
+        seen = []
+        _override(w, "su", r"kill -0 .*2>/dev/null", lambda c: "y\n" if not seen and not seen.append(1) else "")
+        rd, err, _ = w.go(clock=clock)
+        check(clock.sleeps.count(1) >= run.STOP_TRIES, f"empty kill -0 is not 'gone': {clock.sleeps.count(1)} waits")
+
+
+def test_adb_state_not_device_blocks_rm_and_is_not_clean():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        calls = []
+
+        def state(c):
+            calls.append(1)
+            return "device" if len(calls) <= 1 else "offline"   # the up-front check passes, later ones do not
+        _override(w, "state", r"", state)
+        rd, err, stderr = w.go()
+        check(isinstance(err, run.DetonateFailed) and err.code == 5, f"not device -> not clean -> 5: {err}")
+        check(not any("rm -rf" in c for c in w.cmds()), "no rm -rf")
+
+
+def test_generic_errors_become_exit_7_with_run_dir():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+
+        def on_sleep(s):
+            if s == 15:
+                raise RuntimeError("boom")
+        rd, err, _ = w.go(clock=Clock(on_sleep))
+        check(isinstance(err, run.DetonateFailed) and err.code == 7 and err.run_dir, f"{err}")
+        check("aborted=trace" in (err.run_dir / "meta.txt").read_text(), "phase trace")
+        check(PKG not in w.phone.st["packages"] and w.phone.st["files"] == {}, "still cleaned")
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        w.tools = Tools()
+
+        def bad(argv, **kw):
+            if argv[:2] == ["apksigner", "verify"]:
+                raise ValueError("odd")
+            return Tools()(argv, **kw)
+        w.tools = bad
+        rd, err, _ = w.go()
+        check(isinstance(err, run.DetonateFailed) and err.code == 7 and err.run_dir is None, f"pre-run error wrapped: {err}")
+
+
+def test_precedence_6_over_5_over_7_over_130():
+    def boom(s):
+        if s == 15:
+            raise RuntimeError("boom")
+
+    def ctrlc(s):
+        if s == 15:
+            raise KeyboardInterrupt
+    for kw, clk, want in ((dict(tar_rc=1, uninstall_ok=False), boom, 6), (dict(tar_rc=1), ctrlc, 6),
+                          (dict(uninstall_ok=False), boom, 5), ({}, boom, 7), ({}, ctrlc, 130)):
+        with tempfile.TemporaryDirectory() as d:
+            w = World(d, **kw)
+            rd, err, _ = w.go(clock=Clock(clk))
+            check(isinstance(err, run.DetonateFailed) and err.code == want, f"{kw} {clk.__name__}: want {want}, got {err}")
+
+
+def test_timeout_in_a_step_is_a_failed_step_not_a_crash():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+
+        def hang(c):
+            raise AdbTimeout("adb pull timed out")
+        _override(w, "pull", r".", hang)
+        rd, err, stderr = w.go()
+        check(isinstance(err, run.DetonateFailed) and err.code == 6, f"pull timeout -> collect failed: {err}")
+        check(any("disable-user" in c for c in w.cmds()) and not any("rm -rf" in c for c in w.cmds()), "quarantined, nothing deleted")
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        _override(w, "su", r"kill -INT", hang)
+        rd, err, _ = w.go()
+        check(isinstance(err, run.DetonateFailed) and err.code == 6 and not any("rm -rf" in c for c in w.cmds()),
+              f"stop timeout -> treated as stuck: {err}")
+
+
+def test_package_mismatch_uses_installed_and_warns():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        w.tools = Tools(pkg="com.other.name")
+        rd, err, _ = w.go()
+        meta = (rd / "meta.txt").read_text()
+        check(err is None and f"package={PKG}" in meta and "warn=" in meta and "com.other.name" in meta, f"{err} {meta}")
+
+
+def test_meta_write_failure_in_finalize_does_not_skip_cleanup():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        orig = run._Meta.set
+
+        def flaky(self, k, v):
+            if k == "stopped":
+                raise OSError("disk full")
+            return orig(self, k, v)
+        run._Meta.set = flaky
+        try:
+            rd, err, stderr = w.go()
+        finally:
+            run._Meta.set = orig
+        check(err is None and PKG not in w.phone.st["packages"] and w.phone.st["files"] == {}, f"cleaned anyway: {err}")
+
+
+def test_signals_are_ignored_during_finalize_and_handlers_restored():
+    before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        hits = []
+        orig = next(r for m, rx, r in w.phone.script if m == "shell" and rx == r"pm uninstall")
+
+        def signalled(cmd):
+            hits.append(cmd)
+            if len(hits) == 1:
+                signal.raise_signal(signal.SIGINT)      # a real Ctrl-C in the middle of cleanup
+            return orig(cmd)
+        _override(w, "shell", r"pm uninstall", signalled)
+        rd, err, stderr = w.go()
+        check(err is None and len(hits) == 1 and "finishing cleanup" not in stderr, f"signal ignored, step not re-run: {err} {len(hits)}")
+        check(PKG not in w.phone.st["packages"], "uninstall happened")
+    check({s: signal.getsignal(s) for s in before} == before, "handlers restored after the run")
+
+
+def test_sigterm_in_body_is_a_clean_interrupt():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+
+        def on_sleep(s):
+            if s == 15:
+                signal.raise_signal(signal.SIGTERM)
+        rd, err, _ = w.go(clock=Clock(on_sleep))
+        check(isinstance(err, run.DetonateFailed) and err.code == 130, f"SIGTERM handled like Ctrl-C: {err}")
+        check(any("kill -INT" in c for c in w.cmds()) and w.phone.st["files"] == {}, "stopped and cleaned")
 
 
 def main():

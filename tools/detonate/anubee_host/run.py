@@ -85,6 +85,10 @@ def extract_tar(tar_path, dest: Path) -> int:
             else:
                 t.extract(m, dest)
             n += m.isfile()
+    for dp, dns, fns in os.walk(dest):          # evidence stays private to this user
+        os.chmod(dp, 0o700)
+        for fn in fns:
+            os.chmod(os.path.join(dp, fn), 0o600)
     return n
 
 
@@ -109,13 +113,32 @@ def _step(fn):
     return fn()
 
 
+EXIT_RUN_ERROR = 7
+EXIT_INTERRUPTED = 130
+
+
 def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown", clock=None,
              runner=subprocess.run, opener=open_page, check=check_main, samples_dir=None,
              password="infected", ks_pass="anubeelab") -> Path:
-    clock = clock or SystemClock()
+    """Run one sample. Returns the run dir on success; raises DetonateFailed(code, msg, run_dir):
+    2 sample refused, 3 preflight, 4 phone dirty/not ready, 5 not clean after cleanup,
+    6 collect failed, 7 run error, 130 interrupted (precedence 6 > 5 > 7 > 130)."""
+    ctx = {"run_dir": None}
+    try:
+        return _detonate(sample, cfg, adb, host, minutes, grant, family, clock or SystemClock(), runner, opener,
+                         check, samples_dir, password, ks_pass, ctx)
+    except DetonateFailed:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise DetonateFailed(EXIT_RUN_ERROR, f"run error: {type(e).__name__}: {e}", ctx["run_dir"]) from e
+
+
+def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, opener, check, samples_dir,
+              password, ks_pass, ctx) -> Path:
     dev = cfg.dev_dir
     q = sh_quote
     say = lambda m: print(f"[detonate] {m}", flush=True)  # noqa: E731
+    pidfile = q(dev + "/anubee.pid")
 
     # 1-2. refuse before touching anything
     if check(adb, cfg, host) != 0:
@@ -129,8 +152,10 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
     clean, issues = phonestate.is_clean(adb, baseline)
     if not clean:
         raise DetonateFailed(4, "the phone is not clean (" + "; ".join(issues) + "): run anubee detonate clean")
-    if adb.su(f"test -e {q(dev + '/run.jsonl')} && echo y").strip():
-        raise DetonateFailed(4, f"{dev} on the phone still holds an earlier run: collect or remove it first")
+    left = adb.su(f"test -e {q(dev + '/run.jsonl')} && echo y || echo n").strip()
+    if left != "n":
+        raise DetonateFailed(4, f"{dev} on the phone " + ("still holds an earlier run: collect or remove it first"
+                                                         if left == "y" else "could not be checked (no clear answer)"))
 
     with tempfile.TemporaryDirectory(prefix="anubee-detonate-") as tmpd:
         tmp = Path(tmpd)
@@ -142,16 +167,16 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
             raise DetonateFailed(2, f"sample refused: {e}")
         # 4. before
         before = phonestate.snapshot(adb)
-        pkg = prep.pkg
-        if pkg and f"package:{pkg}" in before["packages"]:
-            raise DetonateFailed(4, f"{pkg} is already on the phone: refusing to replace it")
+        if prep.pkg and f"package:{prep.pkg}" in before["packages"]:
+            raise DetonateFailed(4, f"{prep.pkg} is already on the phone: refusing to replace it")
         fam = _FAMILY_RE.sub("-", family.lower()).strip("-") or "unknown"
         run_dir = Path(cfg.runs_dir) / f"{clock.now():%Y%m%d-%H%M%S}-{fam}-{prep.sha256[:8]}"
         run_dir.mkdir(parents=True, mode=0o700)
         os.chmod(run_dir, 0o700)
+        ctx["run_dir"] = run_dir
         meta = _Meta(run_dir / "meta.txt")
         meta.set("family", fam)
-        meta.set("package", pkg or "")
+        meta.set("package", prep.pkg or "")
         meta.set("sha256", prep.sha256)
         meta.set("started", clock.now().isoformat(timespec="seconds"))
         meta.set("device", adb.shell("getprop ro.product.model").strip())
@@ -165,7 +190,8 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
         except OSError:
             fn_offset = 0
 
-        st = {"pkg": pkg, "attempted": False, "started": False, "stuck": False, "stopped": False}
+        st = {"pkg": None, "attempted": False, "tracer_launched": False, "started": False, "stuck": False,
+              "phase": "install", "signalled": None, "aborted": []}
         marks_path = f"{dev}/run.jsonl.marks"
 
         def mark(label):
@@ -184,8 +210,7 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
 
         def do_grants():
             pkg = st["pkg"]
-            dump = adb.shell(f"dumpsys package {q(pkg)}")
-            lines = dump.splitlines()
+            lines = adb.shell(f"dumpsys package {q(pkg)}").splitlines()
 
             def component(marker):
                 for i, l in enumerate(lines):
@@ -228,7 +253,6 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
                 launch()
 
         def body():
-            nonlocal pkg
             # 5. stream install
             st["attempted"] = True
             adb.su(f"mkdir -p {q(dev)} && chmod 700 {q(dev)}")
@@ -236,41 +260,48 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
                 rc = adb.exec_in("su -c " + q(f"cat > {q(dev + '/s.apk')}"), f)
             if rc != 0:
                 raise RuntimeError(f"streaming the sample to the phone failed: {getattr(adb, 'last_error', '')}")
-            out = adb.su(f"pm install -r {q(dev + '/s.apk')}")
+            out = adb.su(f"pm install {q(dev + '/s.apk')}")
             adb.su(f"rm -f {q(dev + '/s.apk')}")
             if "Success" not in out:
                 raise RuntimeError("pm install failed: " + " ".join(out.split())[:200])
-            if not st["pkg"]:
-                added = [p[8:] for p in phonestate.snapshot(adb)["packages"] if p not in before["packages"]]
-                added = [p for p in added if PKG_RE.match(p)]
-                if len(added) != 1:
-                    raise RuntimeError(f"cannot tell which package was installed ({len(added)} new)")
+            added = [p[8:] for p in phonestate.snapshot(adb)["packages"] if p not in before["packages"]]
+            added = [p for p in added if PKG_RE.match(p)]
+            if prep.pkg and prep.pkg in added:
+                st["pkg"] = prep.pkg
+            elif len(added) == 1:
                 st["pkg"] = added[0]
+                if prep.pkg:
+                    meta.set("warn", f"aapt said {prep.pkg} but {added[0]} was installed; using the installed one")
+            else:
+                raise RuntimeError(f"cannot tell which package was installed ({len(added)} new)")
             pkg = st["pkg"]
             meta.set("package", pkg)
             say(f"installed {pkg} (sha256 {prep.sha256[:12]})")
             adb.shell(f"am force-stop {q(pkg)}")
             # 6. start the tracer detached
-            go = (f"#!/system/bin/sh\necho $$ > {q(dev + '/anubee.pid')}\n"
+            st["phase"] = "start"
+            go = (f"#!/system/bin/sh\necho $$ > {pidfile}\n"
                   f"exec {q(cfg.anubee_path)} mod triage -P {q(pkg)} --no-launch -o {q(dev + '/run.jsonl')}"
                   f" > {q(dev + '/console.log')} 2>&1 < /dev/null\n").encode()
             if adb.exec_in("su -c " + q(f"cat > {q(dev + '/go.sh')}"), io.BytesIO(go)) != 0:
                 raise RuntimeError("could not write go.sh on the phone")
+            st["tracer_launched"] = True          # from here the stop path always runs
             # su keeps adb attached until its child exits, so the start runs in a thread
             t = threading.Thread(target=lambda: adb.su(
                 f"cd {q(dev)} && setsid sh {q(dev + '/go.sh')} > /dev/null 2>&1 < /dev/null &"), daemon=True)
             t.start()
             t.join(2)
             for _ in range(START_TRIES):
-                if adb.su(f"grep -qs 'stealthy: net' {q(dev + '/console.log')} && echo y").strip():
+                if adb.su(f"grep -qs 'stealthy: net' {q(dev + '/console.log')} && echo y || echo n").strip() == "y":
                     break
                 clock.sleep(1)
-            if not adb.su(f"kill -0 $(cat {q(dev + '/anubee.pid')}) 2>/dev/null && echo alive").strip():
+            if adb.su(f"kill -0 $(cat {pidfile}) 2>/dev/null && echo y || echo n").strip() != "y":
                 raise RuntimeError("anubee did not start on the phone: " +
                                    " ".join(adb.su(f"tail -n 5 {q(dev + '/console.log')}").split())[:300])
             st["started"] = True
             clock.sleep(2)
             # 7-10. launch, wait, grants, wait
+            st["phase"] = "trace"
             launch()
             total = max(0, int(minutes * 60))
             pre = min(PRE_GRANT_MAX, total // 4)
@@ -280,59 +311,85 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
                 do_grants()
             clock.sleep(max(0, total - pre))
 
-        error, interrupted = None, False
+        def on_signal(sig, frame):
+            st["signalled"] = sig
+            raise KeyboardInterrupt
+        sigs = [signal.SIGINT, signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
+        old = {}
+        for sg in sigs:
+            try:
+                old[sg] = signal.signal(sg, on_signal)
+            except (ValueError, OSError):
+                pass
+        warnings = []
         try:
-            body()
-        except KeyboardInterrupt:
-            interrupted = True
-        except Exception as e:  # noqa: BLE001
-            error = e
+            error, interrupted = None, False
+            try:
+                body()
+            except KeyboardInterrupt:
+                interrupted = True
+            except Exception as e:  # noqa: BLE001
+                error = e
 
-        # From here on nothing the user types may skip stop, collect, cleanup or verify.
-        old = None
-        try:
-            old = signal.signal(signal.SIGINT, signal.SIG_IGN)
-        except (ValueError, OSError):
-            pass
-        try:
+            # From here on nothing the user types may skip stop, collect, cleanup or verify.
+            for sg in old:
+                try:
+                    signal.signal(sg, signal.SIG_IGN)
+                except (ValueError, OSError):
+                    pass
+
+            def mset(k, v):
+                try:
+                    meta.set(k, v)
+                except OSError as e:
+                    warnings.append(f"could not write meta {k}: {e}")
+
+            def add_abort(x):
+                if x not in st["aborted"]:
+                    st["aborted"].append(x)
+                mset("aborted", ",".join(st["aborted"]))
             if interrupted or error:
                 say("stopping early: " + ("interrupted" if interrupted else f"{error}"))
             if interrupted:
-                meta.set("interrupted", "yes")
-            warnings = []
+                mset("interrupted", "yes")
+            if error is not None:
+                add_abort(st["phase"])
 
             def stop():
-                mark("stop")
-                adb.su(f"kill -INT $(cat {q(dev + '/anubee.pid')})")
+                if adb.su(f"test -s {pidfile} && echo y || echo n").strip() != "n":
+                    mark("stop")
+                    adb.su(f"kill -INT $(cat {pidfile})")
                 for _ in range(STOP_TRIES):
-                    if not adb.su(f"kill -0 $(cat {q(dev + '/anubee.pid')}) 2>/dev/null && echo alive").strip():
+                    if adb.su(f"kill -0 $(cat {pidfile}) 2>/dev/null && echo y || echo n").strip() == "n":
                         break
                     clock.sleep(1)
-                st["stuck"] = bool(adb.su("pidof anubee").strip())
+                st["stuck"] = adb.su("pidof anubee || echo none").strip() != "none"
 
-            if st["started"]:
+            if st["tracer_launched"]:
                 try:
                     _step(stop)
                 except Exception as e:  # noqa: BLE001
                     st["stuck"] = True
                     warnings.append(f"stop failed: {e}")
-                meta.set("stopped", clock.now().isoformat(timespec="seconds"))
+                if st["started"]:
+                    mset("stopped", clock.now().isoformat(timespec="seconds"))
 
             def collect():
-                if not st["attempted"]:
-                    return True
+                if not st["tracer_launched"]:
+                    return True                       # nothing was ever traced: nothing to lose
                 if st["stuck"]:
-                    warnings.append("anubee still running after SIGINT: nothing collected or deleted")
+                    warnings.append("anubee may still be running after SIGINT: nothing collected or deleted")
                     return False
                 ok = True
-                need = ["console.log"] + (["run.jsonl", "run.jsonl.marks"] if st["started"] else [])
+                need = ["run.jsonl", "run.jsonl.marks"] if st["started"] else []
                 for name in ("run.jsonl", "run.jsonl.marks", "console.log"):
                     got = adb.pull(f"{dev}/{name}", run_dir / name)
                     if not got and name in need:
                         warnings.append(f"could not pull {name}")
                         ok = False
                 pdir = f"{dev}/run.jsonl.payloads"
-                if adb.su(f"test -d {q(pdir)} && echo y").strip():
+                present = adb.su(f"test -d {q(pdir)} && echo y || echo n").strip()
+                if present == "y":
                     spool = tmp / "payloads.tar"
                     with open(spool, "wb") as sink:
                         rc = adb.exec_out("su -c " + q(f"tar -C {q(pdir)} -cf - ."), sink)
@@ -345,10 +402,16 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
                         warnings.append(f"payload tar rejected: {e}")
                         return False
                     want = adb.su(f"find {q(pdir)} -type f | wc -l").strip()
-                    if want.isdigit() and int(want) != n:
+                    if not want.isdigit():
+                        warnings.append(f"payload count on the phone unreadable: {want!r}")
+                        ok = False
+                    elif int(want) != n:
                         warnings.append(f"payloads: {want} on the phone, {n} arrived")
                         ok = False
                     say(f"payloads: {n} file(s)")
+                elif present != "n":
+                    warnings.append(f"could not tell whether payloads exist: {present!r}")
+                    return False
                 try:
                     with open(cfg.fakenet_log, "rb") as f:
                         off = fn_offset if os.fstat(f.fileno()).st_size >= fn_offset else 0
@@ -364,32 +427,50 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
                 warnings.append(f"collect failed: {e}")
                 collected = False
             if not collected:
-                meta.set("aborted", "collect")
+                add_abort("collect")
 
-            def finish_phone():
-                after = phonestate.snapshot(adb)
+            after = None
+            try:
+                after = _step(lambda: phonestate.snapshot(adb))
                 (run_dir / "after.txt").write_text(phonestate.format_snapshot(after))
                 (run_dir / "state-changes.diff").write_text(phonestate.format_diff(phonestate.diff(before, after)))
-                return phonestate.cleanup(adb, st["pkg"], before, after)
+            except Exception as e:  # noqa: BLE001
+                warnings.append(f"after-snapshot failed: {e}")
             try:
-                warnings += _step(finish_phone)
+                if collected:
+                    warnings += _step(lambda: phonestate.cleanup(adb, st["pkg"], before, after if after is not None else before))
+                else:
+                    # evidence is still on the phone: keep the sample installed but stopped and disabled
+                    targets = [st["pkg"]] if st["pkg"] else []
+                    if after is not None:
+                        targets += [p[8:] for p in phonestate.diff(before, after).get("packages", {}).get("added", [])]
+                    if not targets:
+                        warnings.append("collect failed and the sample package is unknown: check the phone by hand")
+                    for tg in dict.fromkeys(targets):
+                        warnings += _step(lambda tg=tg: phonestate.quarantine(adb, tg))
             except Exception as e:  # noqa: BLE001
                 warnings.append(f"cleanup failed: {e}")
             if collected:
-                _step(lambda: adb.su(f"rm -rf {q(dev)}"))
+                try:
+                    if adb.state() != "device":
+                        warnings.append("phone not reachable: work dir not removed")
+                    else:
+                        _step(lambda: adb.su(f"rm -rf {q(dev)}"))
+                except Exception as e:  # noqa: BLE001
+                    warnings.append(f"could not remove {dev}: {e}")
             # 15. verify
             try:
                 is_clean, why = _step(lambda: phonestate.is_clean(adb, baseline))
             except Exception as e:  # noqa: BLE001
                 is_clean, why = False, [f"could not verify: {e}"]
             if not is_clean:
-                prior = meta.d.get("aborted")
-                meta.set("aborted", f"{prior},dirty" if prior else "dirty")
+                if collected:
+                    add_abort("dirty")
                 print("[detonate] WARNING: THE PHONE IS NOT CLEAN: " + "; ".join(why), file=sys.stderr)
             for w in warnings:
                 print(f"[detonate] warning: {w}", file=sys.stderr)
             # 16-17. report
-            if collected and st["started"]:
+            if collected and st["started"] and (run_dir / "run.jsonl").exists():
                 try:
                     fm = _load_findings()
                     layers = [json.loads(BASE_PROFILE.read_text())]
@@ -417,13 +498,20 @@ def detonate(sample, cfg, adb, host, minutes=4, grant=True, *, family="unknown",
                 except Exception as e:  # noqa: BLE001
                     print(f"[detonate] warning: report not built: {e}", file=sys.stderr)
         finally:
-            if old is not None:
-                signal.signal(signal.SIGINT, old)
+            for sg, h in old.items():
+                try:
+                    signal.signal(sg, h)
+                except (ValueError, OSError):
+                    pass
 
-        if error is not None:
-            raise error
         if not collected:
-            raise DetonateFailed(6, "collection failed: the run is kept on the phone; nothing there was deleted", run_dir)
+            raise DetonateFailed(6, "collection failed: the run is kept on the phone and the sample is disabled, "
+                                    "not uninstalled", run_dir)
         if not is_clean:
             raise DetonateFailed(5, "the phone is NOT clean after cleanup", run_dir)
+        if error is not None:
+            raise DetonateFailed(EXIT_RUN_ERROR, f"run error during {st['phase']}: {type(error).__name__}: {error}",
+                                 run_dir)
+        if interrupted:
+            raise DetonateFailed(EXIT_INTERRUPTED, "interrupted: the run was stopped, collected and cleaned", run_dir)
         return run_dir

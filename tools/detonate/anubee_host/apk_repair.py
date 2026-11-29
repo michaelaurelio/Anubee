@@ -7,6 +7,7 @@ import sys
 import zipfile
 import zlib
 
+MAX_ENTRY = 1 << 29
 _SIG_EXT = ("SF", "RSA", "DSA", "EC", "MF")
 
 
@@ -22,7 +23,8 @@ def repair(src, dst) -> int:
             nl, el = struct.unpack("<HH", raw[i.header_offset + 26:i.header_offset + 30])
             start = i.header_offset + 30 + nl + el
             if i.compress_type == zipfile.ZIP_DEFLATED:
-                data = zlib.decompressobj(-15).decompress(raw[start:start + max(i.compress_size, 1) + 65536])[:i.file_size]
+                data = zlib.decompressobj(-15).decompress(raw[start:start + max(i.compress_size, 1) + 65536],
+                                                         min(max(i.file_size, 1), MAX_ENTRY))
             else:
                 data = raw[start:start + i.file_size]
             if len(data) != i.file_size:

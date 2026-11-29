@@ -9,16 +9,18 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 
 from . import config, phonestate, profiles
 from .adb import phone_cmd, sh_quote
-from .preflight import check_main
+from .preflight import check_main, no_uplink
 from .run import (JOIN_TIMEOUT, PKG_RE, SystemClock, _load_findings, collect_run, remove_work_dir,
                   stop_tracer)
 
@@ -29,7 +31,8 @@ LAB_DIR = "/data/adb/anubee-lab"
 HOOK_PATH = "/data/adb/service.d/anubee-lab-net.sh"
 POLICY_XML = "/data/system/device_policies.xml"
 INSTALL_HINT = {"adb": "adb", "aapt": "aapt", "apksigner": "apksigner", "zipalign": "zipalign",
-                "7z": "p7zip-full", "python3": "python3"}
+                "7z": "p7zip-full", "python3": "python3", "keytool": "default-jre-headless"}
+LAB_KS_PASS = "anubeelab"        # the lab keystore's default password (run.py signs with it unless a secret is stored)
 # Generic root/hook manager tool names (no vendor names); matched against `pm list packages`.
 GIVEAWAY_RE = re.compile(r"magisk|kitsune|supersu|kernelsu|ksu|apatch|lsposed|edxposed|xposed|zygisk|shamiko|riru|"
                          r"hidemyapplist|frida", re.I)
@@ -88,13 +91,53 @@ def _join_wifi(adb, ssid, cred):
         adb.su(f"rm -f {sh_quote(f)}")
 
 
+def _ensure_keystore(cfg, runner) -> str | None:
+    """Create the lab signing keystore once. The password goes to keytool through the environment only,
+    never argv. Returns None when it exists or was created, else the reason it was not."""
+    ks = Path(os.path.expanduser(str(cfg.keystore)))
+    if ks.exists():
+        return None
+    pw = config.read_secret("keystore", cfg.profile_dir) or LAB_KS_PASS
+    ks.parent.mkdir(parents=True, exist_ok=True)
+    argv = ["keytool", "-genkeypair", "-alias", "lab", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
+            "-dname", "CN=anubee-lab", "-keystore", str(ks), "-storepass:env", "ANUBEE_KS_PASS",
+            "-keypass:env", "ANUBEE_KS_PASS"]
+    try:
+        r = runner(argv, env=dict(os.environ, ANUBEE_KS_PASS=pw), stdin=subprocess.DEVNULL,
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"keytool did not run ({type(e).__name__})"
+    if r.returncode != 0 or not ks.exists():
+        return f"keytool failed (status {r.returncode})"
+    os.chmod(ks, 0o600)
+    return None
+
+
+def _detect_python_win(runner) -> str:
+    """The Windows python found by `where.exe python`, as a path usable from WSL; '' when none."""
+    def run1(argv):
+        r = runner(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        return r.stdout.decode("utf-8", "replace").replace("\r", "") if r.returncode == 0 else ""
+    try:
+        lines = [l.strip() for l in run1(["where.exe", "python"]).splitlines() if l.strip()]
+        if not lines:
+            return ""
+        try:
+            return run1(["wslpath", "-u", lines[0]]).strip() or lines[0]
+        except (OSError, subprocess.SubprocessError):
+            return lines[0]
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _parse_cred(text):
     m = re.search(r"^\s*(?:password|passphrase|key)\s*[:=]\s*(\S.*?)\s*$", text or "", re.I | re.M)
     return m.group(1) if m else None
 
 
 def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=shutil.which, check=check_main,
-               sleep=time.sleep, cfg_path=config.DEFAULT_PATH, anubee_bin=None, phone_dir=None, relearn=None) -> int:
+               sleep=time.sleep, cfg_path=config.DEFAULT_PATH, anubee_bin=None, phone_dir=None, relearn=None,
+               runner=subprocess.run, now=datetime.now) -> int:
     pdir = Path(phone_dir) if phone_dir else PHONE_DIR
     binary = Path(anubee_bin) if anubee_bin else DEFAULT_ANUBEE_BIN
     # 1. host tools
@@ -120,7 +163,31 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
     if not _IF_RE.match(cfg.wifi_if):
         print(f"setup: wifi_if {cfg.wifi_if!r} is not an interface name", file=sys.stderr)
         return 1
+    if mode == "windows" and not cfg.python_win:
+        found = _detect_python_win(runner)
+        typed = ask(f"Windows python for the fake internet [{found or 'not found'}]: ").strip()
+        cfg.python_win = typed or found
+        if not cfg.python_win:
+            print("setup: windows mode needs a Windows python (python_win) to run the fake internet",
+                  file=sys.stderr)
+            return 1
+    if mode == "router" and not cfg.router_attested:
+        if not _yes(ask("Router mode: the router must have no WAN/internet cable, or a sample can reach the "
+                        "internet. Type 'yes' to attest that it has none: "), strict=True):
+            print("setup: not attested; router mode is refused", file=sys.stderr)
+            return 1
+        cfg.router_attested, cfg.router_attested_at = True, now().isoformat(timespec="seconds")
     cfg.ssid, cfg.hotspot_mode = ssid, mode
+    try:
+        gate = no_uplink(cfg, host)           # before the phone is touched or the hotspot started
+    except Exception as e:  # noqa: BLE001
+        gate = None
+        print(f"setup: could not check the uplink ({type(e).__name__}); is hotspot_mode the one in lab.json?",
+              file=sys.stderr)
+    if gate is None or not gate.ok:
+        if gate is not None:
+            print(f"setup: no uplink: {gate.detail}", file=sys.stderr)
+        return 1
     config.save(cfg, cfg_path)
     try:
         # 3. lab dir (root-only), anubee
@@ -136,7 +203,11 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         _push(adb, boot, HOOK_PATH, "755")
         # run the watchdog now (detached: su stays attached to its child otherwise)
         # only if none runs ('[l]' keeps pgrep from matching its own shell); never the boot-time lock reset
-        if adb.su("pgrep -f '[l]ab-net-boot.sh' || echo none").strip() == "none":
+        pg = adb.su("pgrep -f '[l]ab-net-boot.sh' || echo none").strip()
+        if not (pg == "none" or re.fullmatch(r"\d+(\s+\d+)*", pg)):
+            print(f"setup: warning: could not tell whether the jail watchdog is running (pgrep said {pg[:60]!r}); "
+                  "not starting a second one", file=sys.stderr)
+        if pg == "none":
             th = threading.Thread(target=lambda: adb.su(
                 f"cd / && LAB_NET_NO_RESET=1 setsid sh {LAB_DIR}/lab-net-boot.sh > /dev/null 2>&1 < /dev/null &"),
                 daemon=True)
@@ -164,7 +235,12 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
                     strict=True):
             print("setup: not confirmed; nothing joined, no baseline taken", file=sys.stderr)
             return 1
-        phonestate.save_baseline(cfg.profile_dir, phonestate.snapshot(adb))
+        try:
+            snap = phonestate.snapshot(adb)
+        except phonestate.Unknown as e:
+            print(f"setup: no baseline taken: {e}", file=sys.stderr)
+            return 1
+        phonestate.save_baseline(cfg.profile_dir, snap)
         _say("baseline of the clean phone stored")
     else:
         clean, issues = phonestate.is_clean(adb, baseline)
@@ -205,11 +281,19 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
     if _yes(ask("Set a keystore password for re-signing samples? [y/N] ")):
         pw = getpass("keystore password (not shown): ")
         if pw:
+            if Path(os.path.expanduser(str(cfg.keystore))).exists():
+                print("setup: warning: the keystore already exists with its old password; delete it and re-run "
+                      "setup to create one with this password", file=sys.stderr)
             config.store_secret("keystore", pw, cfg.profile_dir)
     if _yes(ask("Store a MalwareBazaar key? [y/N] ")):
         key = getpass("MalwareBazaar key (not shown): ")
         if key:
             config.store_secret("malwarebazaar", key, cfg.profile_dir)
+    why = _ensure_keystore(cfg, runner)
+    if why:
+        print(f"setup: could not create the lab signing keystore {cfg.keystore}: {why}; unsigned samples "
+              "cannot be re-signed until it exists", file=sys.stderr)
+        return 1
     # 11. relearn
     if _yes(ask("Run relearn now (trace a few preinstalled apps for the device noise layer)? [y/N] ")):
         return (relearn or relearn_main)(cfg, adb, host, None)
@@ -575,7 +659,6 @@ def _clean(cfg, adb, ask, discard, clock) -> int:
                 return EXIT_COLLECT
             print(f"clean: recovered the run into {run_dir}")
     warnings = phonestate.cleanup(adb, None, baseline, phonestate.snapshot(adb))
-    warnings = [w for w in warnings if not w.startswith("the before-snapshot had no packages")]
     _uninstall_added(adb, baseline, warnings)
     # an admin the normal route could not remove blocks its uninstall: dpm again, else the root route
     admins = phonestate.diff(baseline, phonestate.snapshot(adb)).get("device_admins", {}).get("added", [])

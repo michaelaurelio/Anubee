@@ -46,12 +46,38 @@ class Clock:
 
 
 class Host:
-    def __init__(self, out=""):
-        self.out, self.started = out, 0
+    def __init__(self, out="", uplink=True):
+        self.out, self.started, self.uplink = out, 0, uplink
 
     def start_hotspot(self):
         self.started += 1
         return self.out
+
+    def uplink_free(self):
+        return self.uplink
+
+
+class Runner:
+    """Stands in for subprocess.run: keytool (creates the file it is told to), where.exe and wslpath."""
+    def __init__(self, keytool_rc=0, where=b"C:\\Python\\python.exe\r\n", where_rc=0):
+        self.calls, self.envs, self.keytool_rc, self.where, self.where_rc = [], [], keytool_rc, where, where_rc
+
+    def __call__(self, argv, **kw):
+        self.calls.append(list(argv))
+        self.envs.append(kw.get("env"))
+
+        class R:
+            returncode, stdout = 0, b""
+        r = R()
+        if argv[0] == "keytool":
+            r.returncode = self.keytool_rc
+            if self.keytool_rc == 0:
+                Path(argv[argv.index("-keystore") + 1]).write_bytes(b"jks")
+        elif argv[0] == "where.exe":
+            r.returncode, r.stdout = self.where_rc, self.where
+        elif argv[0] == "wslpath":
+            r.stdout = b"/mnt/c/Python/python.exe\n"
+        return r
 
 
 def captured(fn, *a, **kw):
@@ -63,7 +89,7 @@ def captured(fn, *a, **kw):
 
 def lab(tmp):
     return LabConfig(profile_dir=str(tmp / "prof"), runs_dir=str(tmp / "runs"), keystore=str(tmp / "ks"),
-                     fakenet_log=str(tmp / "fn.jsonl"), ssid="")
+                     fakenet_log=str(tmp / "fn.jsonl"), ssid="", python_win="/mnt/c/Python/python.exe")
 
 
 def extend(fake, extra):
@@ -112,13 +138,15 @@ def answers(mapping):
     return ask
 
 
-def run_setup(tmp, f, ask, host=None, getpass=None, which=lambda t: "/usr/bin/" + t, check_rc=0, cfg=None):
+def run_setup(tmp, f, ask, host=None, getpass=None, which=lambda t: "/usr/bin/" + t, check_rc=0, cfg=None,
+              runner=None):
     cfg = cfg or lab(tmp)
     host = host or Host()
     sleeps = []
+    runner = runner or Runner()
     rc, out, err = captured(setupmod.setup_main, cfg, f, host, ask, getpass=getpass or (lambda p: CRED),
                             which=which, check=lambda a, c, h: check_rc, sleep=sleeps.append,
-                            cfg_path=str(tmp / "lab.json"), anubee_bin=tools_dir(tmp) if not (tmp / "tools").exists()
+                            runner=runner, cfg_path=str(tmp / "lab.json"), anubee_bin=tools_dir(tmp) if not (tmp / "tools").exists()
                             else tmp / "tools" / "anubee")
     return rc, out, err, cfg, host
 
@@ -170,6 +198,137 @@ def test_setup_installs_jail_and_boot_hook():
         check(phonestate.load_baseline(cfg.profile_dir) is not None, "baseline stored")
         check("magisk" in out and "kernelsu" in out, "giveaways listed")
         check(out.count("giveaway") == 1, "giveaways shown once")
+
+
+def test_setup_refuses_a_windows_hotspot_with_an_uplink():
+    for label, up in (("internet access", False), ("unclear", None)):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            f = setup_phone()
+            rc, out, err, cfg, host = run_setup(tmp, f, answers(YES), host=Host(uplink=up))
+            check(rc == 1 and "no uplink" in err, f"{label}: refused: {rc} {err!r}")
+            check(f.calls == [] and host.started == 0, f"{label}: phone untouched and hotspot not started")
+            check(not (tmp / "lab.json").exists(), f"{label}: nothing saved")
+
+
+def test_setup_router_needs_a_typed_attestation():
+    a = {"attest": "yes"}
+    a.update(YES)
+    a["mode"] = "router"
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        f = setup_phone()
+        n = {"attest": "no"}
+        n.update(a)
+        n["attest"] = "no"
+        rc, out, err, cfg, _ = run_setup(tmp, f, answers(n))
+        check(rc == 1 and "not attested" in err and f.calls == [] and not cfg.router_attested,
+              f"no attestation, no setup: {rc} {err!r}")
+        check(not (tmp / "lab.json").exists(), "refusal saves nothing")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        f = setup_phone()
+        ask = answers(a)
+        rc, out, err, cfg, _ = run_setup(tmp, f, ask)
+        saved = config.load(tmp / "lab.json")
+        check(rc == 0 and saved.router_attested is True and re.match(r"\d{4}-\d\d-\d\dT", saved.router_attested_at),
+              f"attested and stored with a timestamp: {rc} {saved.router_attested} {saved.router_attested_at}")
+        again = LabConfig(**{**saved.__dict__})
+        ask2 = answers(a)
+        run_setup(tmp, setup_phone(), ask2, cfg=again)
+        check(not any("attest" in p for p in ask2.seen), "asked only once")
+
+
+def test_setup_creates_the_lab_keystore_once():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        r = Runner()
+        rc, out, err, cfg, _ = run_setup(tmp, setup_phone(), answers(YES), runner=r)
+        ks = [c for c in r.calls if c[0] == "keytool"]
+        check(rc == 0 and len(ks) == 1, f"keytool ran once: {rc} {err!r} {ks}")
+        argv = ks[0]
+        for want in ("-genkeypair", "lab", "RSA", "2048", "10000", "CN=anubee-lab", "-storepass:env", "-keypass:env",
+                     "ANUBEE_KS_PASS"):
+            check(want in argv, f"keytool argv has {want}")
+        check(argv[argv.index("-keystore") + 1] == cfg.keystore, "writes the configured keystore")
+        env = next(e for c, e in zip(r.calls, r.envs) if c[0] == "keytool")
+        check(env["ANUBEE_KS_PASS"] == setupmod.LAB_KS_PASS and setupmod.LAB_KS_PASS not in " ".join(argv),
+              "default password travels in the environment, not argv")
+        check(oct(os.stat(cfg.keystore).st_mode & 0o777) == "0o600", "keystore is 0600")
+        r2 = Runner()
+        run_setup(tmp, setup_phone(), answers(YES), cfg=cfg, runner=r2)
+        check(not [c for c in r2.calls if c[0] == "keytool"], "an existing keystore is left alone")
+    with tempfile.TemporaryDirectory() as d:        # the stored keystore secret is the password
+        tmp = Path(d)
+        r = Runner()
+        a = dict(YES)
+        a["keystore"] = "y"
+        gp = lambda p: KS if "keystore" in p else CRED  # noqa: E731
+        rc, out, err, cfg, _ = run_setup(tmp, setup_phone(), answers(a), getpass=gp, runner=r)
+        env = next(e for c, e in zip(r.calls, r.envs) if c[0] == "keytool")
+        argv = next(c for c in r.calls if c[0] == "keytool")
+        check(env["ANUBEE_KS_PASS"] == KS and KS not in " ".join(argv) and KS not in out + err,
+              "stored keystore secret is used, via env only")
+    with tempfile.TemporaryDirectory() as d:
+        rc, out, err, cfg, _ = run_setup(Path(d), setup_phone(), answers(YES), runner=Runner(keytool_rc=1))
+        check(rc == 1 and "keystore" in err and not os.path.exists(cfg.keystore), f"keytool failure is reported: {rc} {err!r}")
+        rc, out, err, _, _ = run_setup(Path(d), setup_phone(), answers(YES),
+                                       which=lambda t: None if t == "keytool" else "/x")
+        check(rc == 1 and "keytool" in err and "missing" in err, "keytool is a host tool")
+
+
+def test_setup_fills_an_empty_python_win():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cfg = lab(tmp)
+        cfg.python_win = ""
+        r = Runner()
+        rc, out, err, cfg, _ = run_setup(tmp, setup_phone(), answers(YES), cfg=cfg, runner=r)
+        check(rc == 0 and cfg.python_win == "/mnt/c/Python/python.exe" and
+              config.load(tmp / "lab.json").python_win == "/mnt/c/Python/python.exe",
+              f"detected python saved: {rc} {cfg.python_win!r} {err!r}")
+        check(["where.exe", "python"] in r.calls, "asked where.exe")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cfg = lab(tmp)
+        cfg.python_win = ""
+        a = {"Windows python": "/mnt/c/Other/python.exe"}
+        a.update(YES)
+        rc, _, _, cfg, _ = run_setup(tmp, setup_phone(), answers(a), cfg=cfg)
+        check(cfg.python_win == "/mnt/c/Other/python.exe", "a typed path wins over the detected one")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cfg = lab(tmp)
+        cfg.python_win = ""
+        rc, out, err, cfg, _ = run_setup(tmp, setup_phone(), answers(YES), cfg=cfg, runner=Runner(where=b"", where_rc=1))
+        check(rc == 1 and "python_win" in err and cfg.python_win == "", f"none found and none typed: refused: {rc} {err!r}")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cfg = lab(tmp)
+        r = Runner()
+        run_setup(tmp, setup_phone(), answers(YES), cfg=cfg, runner=r)
+        check(["where.exe", "python"] not in r.calls, "a configured python_win is not re-asked")
+
+
+def test_setup_warns_on_an_unclear_watchdog_probe():
+    with tempfile.TemporaryDirectory() as d:
+        f = setup_phone(pgrep="???\n")
+        rc, out, err, _, _ = run_setup(Path(d), f, answers(YES))
+        check("watchdog" in err and "pgrep" in err, f"unclear pgrep warns: {err!r}")
+        check(not any("lab-net-boot.sh" in c and "setsid" in c for c in f.calls_of("su")), "and does not start a second one")
+    with tempfile.TemporaryDirectory() as d:
+        f = setup_phone(pgrep="4242\n")
+        rc, out, err, _, _ = run_setup(Path(d), f, answers(YES))
+        check("watchdog" not in err, f"a pid is a clear answer, no warning: {err!r}")
+
+
+def test_setup_stops_when_the_package_list_is_unreadable():
+    with tempfile.TemporaryDirectory() as d:
+        f = setup_phone()
+        f.script.insert(0, ("shell", r"pm list packages", ""))
+        rc, out, err, cfg, _ = run_setup(Path(d), f, answers(YES))
+        check(rc == 1 and phonestate.load_baseline(cfg.profile_dir) is None and "baseline" in err,
+              f"no baseline from an empty package list: {rc} {err!r}")
 
 
 def test_setup_baseline_gate():
@@ -855,6 +1014,12 @@ def main():
     test_detonate_passes_stored_keystore_secret()
     test_setup_reports_missing_tools_in_one_line()
     test_setup_installs_jail_and_boot_hook()
+    test_setup_refuses_a_windows_hotspot_with_an_uplink()
+    test_setup_router_needs_a_typed_attestation()
+    test_setup_creates_the_lab_keystore_once()
+    test_setup_fills_an_empty_python_win()
+    test_setup_warns_on_an_unclear_watchdog_probe()
+    test_setup_stops_when_the_package_list_is_unreadable()
     test_setup_baseline_gate()
     test_setup_never_echoes_key()
     test_setup_removes_cred_file_when_join_fails()

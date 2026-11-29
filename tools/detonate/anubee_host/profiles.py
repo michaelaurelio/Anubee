@@ -63,6 +63,13 @@ hostname id ln log ls md5sum mkdir mv pidof ps readlink rm sed setprop sh sha1su
 test touch tr true uname uniq uptime wc whoami xargs toybox toolbox""".split())
 
 
+# Binder keys that carry no authority or argument to tell benign from hostile, yet
+# are how spyware reads SMS and contacts or loads payloads: never base noise.
+_BINDER_NEVER = ("android.content.IContentProvider.", "android.content.IBulkCursor.")
+_BINDER_NEVER_KEYS = frozenset(("android.app.IActivityManager.getContentProvider",
+                                "android.content.pm.IPackageManager.notifyDexLoad"))
+
+
 def _framework_prop(key):
     if not key.startswith(_PROP_ROOTS) or _PROP_DENY.search(key):
         return False
@@ -84,7 +91,7 @@ def framework_key(section, key):
     if mod_findings.never_hidden(section, key):
         return False
     if section == "binder":
-        return key.startswith(_BINDER_ROOTS)
+        return key.startswith(_BINDER_ROOTS) and not key.startswith(_BINDER_NEVER) and key not in _BINDER_NEVER_KEYS
     if section == "file":
         return key.startswith(_FILE_ROOTS)
     if section == "exec":

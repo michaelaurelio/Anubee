@@ -90,6 +90,21 @@ def test_framework_key_filter():
         check(not framework_key(s, k), f"drop {s} {k}")
 
 
+_NEVER_BASE = ["android.content.IContentProvider.QUERY", "android.content.IContentProvider.CALL",
+               "android.content.IContentProvider.OPEN_TYPED_ASSET_FILE", "android.content.IContentProvider.anything",
+               "android.content.IBulkCursor.GET_CURSOR_WINDOW", "android.content.IBulkCursor.CLOSE",
+               "android.app.IActivityManager.getContentProvider", "android.content.pm.IPackageManager.notifyDexLoad"]
+
+
+def test_content_and_dexload_denied():
+    for k in _NEVER_BASE:
+        check(not framework_key("binder", k), f"framework_key rejects {k}")
+    check(framework_key("binder", "android.app.IActivityManager.attachApplication"), "other binder keys still kept")
+    _, p = _shipped()
+    left = [k for k in p["keys"] if k.split("\t", 1)[1] in _NEVER_BASE]
+    check(not left, f"shipped base has none of them: {left}")
+
+
 def _run(root, name, pkg, keys):
     d = os.path.join(root, name)
     os.makedirs(d)
@@ -178,5 +193,6 @@ test_build_base_profile()
 test_shipped_base_passes_filter()
 test_shipped_base_privacy()
 test_shipped_base_never_hide_clean()
+test_content_and_dexload_denied()
 print(f"test_profiles: {checks} checks, {failures} failures")
 sys.exit(1 if failures else 0)

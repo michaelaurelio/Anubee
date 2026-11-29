@@ -176,9 +176,154 @@ def test_live_handlers_log_and_survive_hostile_input():
                 s.server_close()
 
 
+def _wait(cond, secs=5):
+    end = time.time() + secs
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return cond()
+
+
+def _stop(servers):
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def test_concurrency_cap_sheds_and_counts():
+    import io
+    import contextlib
+    n = 4
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "l.jsonl")
+        with contextlib.redirect_stdout(io.StringIO()):
+            servers = fakenet.serve("127.0.0.1", path, block=False, ports=(0, 0, 0), max_conns=n)
+            held = []
+            try:
+                port = servers[1].server_address[1]
+                for _ in range(n + 5):
+                    held.append(socket.create_connection(("127.0.0.1", port), timeout=5))
+                    time.sleep(0.05)
+                lim = servers[1].limiter
+                check(_wait(lambda: lim.shed == 5), f"exactly 5 shed, got {lim.shed}")
+                recs = [json.loads(l) for l in open(path)]
+                sheds = [r for r in recs if r["kind"] == "shed"]
+                check(len(sheds) >= 1 and sheds[0]["count"] == 1, "first drop writes a shed record")
+                lim.report()
+                recs = [json.loads(l) for l in open(path)]
+                check([r for r in recs if r["kind"] == "shed"][-1]["count"] == 5, "total reported")
+            finally:
+                for c in held:
+                    c.close()
+                _stop(servers)
+        check(_wait(lambda: lim.active == 0), "slots released after clients close")
+
+
+def test_udp_cap_sheds():
+    import io
+    import contextlib
+    with tempfile.TemporaryDirectory() as d:
+        with contextlib.redirect_stdout(io.StringIO()):
+            servers = fakenet.serve("127.0.0.1", os.path.join(d, "l"), block=False,
+                                    ports=(0, 0, 0), max_conns=0)
+            try:
+                u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                u.sendto(query("a.test", 1), ("127.0.0.1", servers[0].server_address[1]))
+                check(_wait(lambda: servers[0].limiter.shed == 1), "udp datagram shed when full")
+                u.close()
+            finally:
+                _stop(servers)
+
+
+def test_log_survives_write_errors():
+    import io
+    import contextlib
+    if not os.path.exists("/dev/full"):
+        return
+    out, err = io.StringIO(), io.StringIO()
+    before = fakenet.log_failures
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        fakenet.log("/dev/full", "dns", name="x", qtype=1)
+        fakenet.log("/dev/full", "dns", name="y", qtype=1)
+    check(fakenet.log_failures == before + 2, "failures counted")
+    check(out.getvalue().count("\n") == 2, "line still printed to stdout")
+    check(err.getvalue().count("\n") <= 1, "stderr warns at most once per process")
+    with tempfile.TemporaryDirectory() as d:
+        servers = fakenet.serve("127.0.0.1", "/dev/full", block=False, ports=(0, 0, 0))
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                c = socket.create_connection(("127.0.0.1", servers[1].server_address[1]), timeout=5)
+                c.sendall(b"GET /generate_204 HTTP/1.1\r\nHost: h\r\n\r\n")
+                resp = c.recv(100)
+                c.close()
+            check(resp.startswith(b"HTTP/1.1 204"), "http still replies when log fails")
+        finally:
+            _stop(servers)
+
+
+def test_wildcard_bind_refused():
+    import subprocess
+    for ip in ("", "0.0.0.0", "::"):
+        try:
+            fakenet.serve(ip, "x.jsonl", block=False, ports=(0, 0, 0))
+            check(False, f"serve({ip!r}) must refuse")
+        except ValueError:
+            check(True, "refused")
+    r = subprocess.run([sys.executable, fakenet.__file__, "0.0.0.0", "x.jsonl"],
+                       capture_output=True, timeout=20)
+    check(r.returncode == 2, f"cli exit 2, got {r.returncode}")
+
+
+def test_windows_socket_options():
+    class FakeSock:
+        def __init__(self):
+            self.opts = []
+
+        def setsockopt(self, lvl, opt, val):
+            self.opts.append(opt)
+
+    old = (os.name, sys.platform)
+    try:
+        os.name, sys.platform = "nt", "win32"
+        s = FakeSock()
+        fakenet._set_bind_options(s, tcp=True)
+        check(socket.SO_REUSEADDR not in s.opts and len(s.opts) == 1, "windows: exclusive only")
+        os.name, sys.platform = "posix", "linux"
+        s = FakeSock()
+        fakenet._set_bind_options(s, tcp=True)
+        check(s.opts == [socket.SO_REUSEADDR], "posix tcp: SO_REUSEADDR")
+        s = FakeSock()
+        fakenet._set_bind_options(s, tcp=False)
+        check(s.opts == [], "posix udp: no option")
+    finally:
+        os.name, sys.platform = old
+
+
+def test_logged_fields_truncated():
+    import io
+    import contextlib
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "l.jsonl")
+        with contextlib.redirect_stdout(io.StringIO()):
+            servers = fakenet.serve("127.0.0.1", path, block=False, ports=(0, 0, 0))
+            try:
+                c = socket.create_connection(("127.0.0.1", servers[1].server_address[1]), timeout=5)
+                c.sendall(b"GET /" + b"p" * 5000 + b" HTTP/1.1\r\nHost: " + b"h" * 5000
+                          + b"\r\nUser-Agent: " + b"u" * 5000 + b"\r\n\r\n")
+                c.recv(100)
+                c.close()
+                _wait(lambda: os.path.exists(path) and '"http"' in open(path).read())
+            finally:
+                _stop(servers)
+        rec = [json.loads(l) for l in open(path) if '"http"' in l][0]
+    check(len(rec["path"]) == 2048 and len(rec["host"]) == 2048 and len(rec["ua"]) == 2048, "2048 cap")
+
+
 for name, fn in sorted(globals().items()):
     if name.startswith("test_") and callable(fn):
         fn()
 
+check(_wait(lambda: threading.active_count() == 1, 10), f"no server threads left: {threading.enumerate()}")
 print(f"{checks - failures}/{checks} checks passed")
 sys.exit(1 if failures else 0)

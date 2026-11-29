@@ -10,7 +10,9 @@ logs and answers with fixed replies. Everything it receives is hostile.
 
 Run: python3 fakenet.py BIND_IP LOG
 """
+import ipaddress
 import json
+import os
 import socket
 import socketserver
 import struct
@@ -21,16 +23,32 @@ import time
 MAX_READ = 64 * 1024     # most bytes read from one connection
 IO_TIMEOUT = 10          # seconds per recv
 CONN_DEADLINE = 30       # seconds for a whole connection (slow-drip clients)
+MAX_CONNS = 256          # concurrent handlers across all listeners; extra clients are shed
+FIELD_MAX = 2048         # logged path/host/ua are cut to this many characters
 _lock = threading.Lock()
+log_failures = 0         # log lines that could not be written to the file
 
 
 def log(log_path, kind, **kw):
     rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": kind, **kw}
     line = json.dumps(rec, ensure_ascii=True)   # escapes newlines and control chars
+    global log_failures
     with _lock:
-        with open(log_path, "a", encoding="ascii") as f:
-            f.write(line + "\n")
-        print(line, flush=True)
+        try:
+            with open(log_path, "a", encoding="ascii") as f:
+                f.write(line + "\n")
+        except OSError as e:
+            log_failures += 1
+            if log_failures == 1:
+                try:
+                    print(f"fakenet: cannot write log {log_path!r}: {e}; lines go to stdout only",
+                          file=sys.stderr, flush=True)
+                except (OSError, ValueError):
+                    pass
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            pass
 
 
 def _dns_name(pkt, off):
@@ -100,6 +118,70 @@ def parse_sni(client_hello):
     return None
 
 
+class Limiter:
+    """Caps concurrent handlers; counts what it sheds so silence never hides drops."""
+
+    def __init__(self, n, log_path):
+        self.n = n
+        self.log_path = log_path
+        self.shed = 0
+        self.active = 0
+        self._lk = threading.Lock()
+
+    def acquire(self):
+        with self._lk:
+            if self.active >= self.n:
+                self.shed += 1
+                first = self.shed == 1
+                count = self.shed
+            else:
+                self.active += 1
+                return True
+        if first:
+            log(self.log_path, "shed", count=count, limit=self.n)
+        return False
+
+    def release(self):
+        with self._lk:
+            self.active -= 1
+
+    def report(self):
+        log(self.log_path, "shed", count=self.shed, limit=self.n, final=True)
+
+
+def _set_bind_options(sock, tcp):
+    if sys.platform == "win32" or os.name == "nt":
+        # Windows SO_REUSEADDR lets another process steal the port; use the exclusive form
+        sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
+    elif tcp:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+
+class _Bounded:
+    daemon_threads = True
+    allow_reuse_address = False      # handled in server_bind per platform
+    limiter = None
+
+    def server_bind(self):
+        _set_bind_options(self.socket, isinstance(self, socketserver.TCPServer)
+                          and self.socket_type == socket.SOCK_STREAM)
+        self.socket.bind(self.server_address)
+        self.server_address = self.socket.getsockname()
+
+    def process_request(self, request, client_address):
+        if self.limiter is not None and not self.limiter.acquire():
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            if self.limiter is not None:
+                self.limiter.release()
+
+
 class DNS(socketserver.BaseRequestHandler):
     def handle(self):
         pkt, sock = self.request
@@ -157,8 +239,8 @@ class HTTP(socketserver.BaseRequestHandler):
         want = min(want, MAX_READ - len(buf))
         if len(body) < want:
             body += _recv_capped(s, stop=lambda b: len(body) + len(b) >= want)
-        log(self.server.log_path, "http", src=self.client_address[0], method=method, host=hdrs.get("host"),
-            path=path, ua=hdrs.get("user-agent"), body_len=len(body), body=body[:512].decode("latin-1"))
+        log(self.server.log_path, "http", src=self.client_address[0], method=method, host=(hdrs.get("host") or "")[:FIELD_MAX] or None,
+            path=path[:FIELD_MAX], ua=(hdrs.get("user-agent") or "")[:FIELD_MAX] or None, body_len=len(body), body=body[:512].decode("latin-1"))
         if path.endswith("generate_204"):
             reply = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         else:
@@ -169,23 +251,34 @@ class HTTP(socketserver.BaseRequestHandler):
             pass
 
 
-class TCPServer(socketserver.ThreadingTCPServer):
-    daemon_threads = True
-    allow_reuse_address = True
+class TCPServer(_Bounded, socketserver.ThreadingTCPServer):
+    pass
 
 
-class UDPServer(socketserver.ThreadingUDPServer):
-    daemon_threads = True
+class UDPServer(_Bounded, socketserver.ThreadingUDPServer):
+    pass
 
 
-def serve(bind_ip, log_path, block=True, ports=(5300, 8080, 8443)):
+def _check_bind(bind_ip):
+    try:
+        wildcard = bind_ip == "" or ipaddress.ip_address(bind_ip).is_unspecified
+    except ValueError:
+        wildcard = False
+    if wildcard:
+        raise ValueError("refusing wildcard bind %r: give the hotspot address" % (bind_ip,))
+
+
+def serve(bind_ip, log_path, block=True, ports=(5300, 8080, 8443), max_conns=MAX_CONNS):
     """Start the three listeners on bind_ip only. block=False returns the servers."""
+    _check_bind(bind_ip)
+    limiter = Limiter(max_conns, log_path)
     dns_p, http_p, tls_p = ports
     servers = [UDPServer((bind_ip, dns_p), DNS), TCPServer((bind_ip, http_p), HTTP),
                TCPServer((bind_ip, tls_p), TLS)]
     for srv in servers:
         srv.bind_ip = bind_ip
         srv.log_path = log_path
+        srv.limiter = limiter
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     log(log_path, "start", bind=bind_ip)
     if not block:
@@ -195,9 +288,14 @@ def serve(bind_ip, log_path, block=True, ports=(5300, 8080, 8443)):
             time.sleep(3600)
     except KeyboardInterrupt:
         pass
+    limiter.report()
     return servers
 
 
 if __name__ == "__main__":
-    serve(sys.argv[1] if len(sys.argv) > 1 else "192.168.137.1",
-          sys.argv[2] if len(sys.argv) > 2 else "fakenet.jsonl")
+    try:
+        serve(sys.argv[1] if len(sys.argv) > 1 else "192.168.137.1",
+              sys.argv[2] if len(sys.argv) > 2 else "fakenet.jsonl")
+    except ValueError as e:
+        print("fakenet: %s" % e, file=sys.stderr)
+        sys.exit(2)

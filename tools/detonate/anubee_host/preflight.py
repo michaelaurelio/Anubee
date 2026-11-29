@@ -72,7 +72,11 @@ def tethering_active(dumpsys_tethering: str) -> bool:
             seen_tethered = True
         if m.group(2).strip():
             return True
-    return not seen_tethered
+    if seen_tethered:
+        return False
+    # Android 16 omits "Tethered interfaces: []" when idle and reports Tether state instead.
+    return not (re.search(r"(?im)^\s*Upstream wanted:\s*false\b", dumpsys_tethering)
+                and re.search(r"(?im)^\s*Current upstream interface\(s\):\s*null\b", dumpsys_tethering))
 
 
 def usb_tethering(sys_usb_config: str) -> bool:

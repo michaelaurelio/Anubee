@@ -126,6 +126,9 @@ def test_wifi_and_tethering_parsers():
     check(preflight.wifi_ssid(cap("dumpsys_wifi_disconnected.txt")) is None, "unknown ssid -> None")
     check(preflight.wifi_ssid("") is None and preflight.wifi_ssid("junk") is None, "garbage -> None")
     check(not preflight.tethering_active(cap("dumpsys_tethering_idle.txt")), "idle tethering")
+    a16_idle = "Tethering:\n  Tether state:\n    Upstream wanted: false\n    Current upstream interface(s): null\n"
+    check(not preflight.tethering_active(a16_idle), "android 16 idle tethering")
+    check(preflight.tethering_active(a16_idle.replace("null", "wlan0")), "android 16 non-null upstream -> active")
     check(preflight.tethering_active(cap("dumpsys_tethering_usb.txt")), "usb tethering active")
     check(preflight.tethering_active(cap("dumpsys_tethering_localonly.txt")), "local-only hotspot active")
     check(preflight.tethering_active(cap("dumpsys_tethering_garbage.txt")), "unparseable -> active (fail closed)")

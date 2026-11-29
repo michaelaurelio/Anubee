@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import config, phonestate, profiles
 from .adb import phone_cmd, sh_quote
-from .preflight import check_main, no_uplink
+from .preflight import check_main
 from .run import (JOIN_TIMEOUT, PKG_RE, SystemClock, _load_findings, collect_run, remove_work_dir,
                   stop_tracer)
 
@@ -137,7 +137,7 @@ def _parse_cred(text):
 
 def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=shutil.which, check=check_main,
                sleep=time.sleep, cfg_path=config.DEFAULT_PATH, anubee_bin=None, phone_dir=None, relearn=None,
-               runner=subprocess.run, now=datetime.now) -> int:
+               runner=subprocess.run, now=datetime.now, make_host=None) -> int:
     pdir = Path(phone_dir) if phone_dir else PHONE_DIR
     binary = Path(anubee_bin) if anubee_bin else DEFAULT_ANUBEE_BIN
     # 1. host tools
@@ -178,16 +178,10 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
             return 1
         cfg.router_attested, cfg.router_attested_at = True, now().isoformat(timespec="seconds")
     cfg.ssid, cfg.hotspot_mode = ssid, mode
-    try:
-        gate = no_uplink(cfg, host)           # before the phone is touched or the hotspot started
-    except Exception as e:  # noqa: BLE001
-        gate = None
-        print(f"setup: could not check the uplink ({type(e).__name__}); is hotspot_mode the one in lab.json?",
-              file=sys.stderr)
-    if gate is None or not gate.ok:
-        if gate is not None:
-            print(f"setup: no uplink: {gate.detail}", file=sys.stderr)
-        return 1
+    if make_host is not None:              # the host follows the mode chosen now, not the one in lab.json
+        host = make_host(cfg)
+        if host is None:
+            return 1
     config.save(cfg, cfg_path)
     try:
         # 3. lab dir (root-only), anubee
@@ -282,9 +276,10 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         pw = getpass("keystore password (not shown): ")
         if pw:
             if Path(os.path.expanduser(str(cfg.keystore))).exists():
-                print("setup: warning: the keystore already exists with its old password; delete it and re-run "
-                      "setup to create one with this password", file=sys.stderr)
-            config.store_secret("keystore", pw, cfg.profile_dir)
+                print("setup: the lab keystore already exists with its old password, so the new one was not stored; "
+                      "delete the keystore and re-run setup to create one with a new password", file=sys.stderr)
+            else:
+                config.store_secret("keystore", pw, cfg.profile_dir)
     if _yes(ask("Store a MalwareBazaar key? [y/N] ")):
         key = getpass("MalwareBazaar key (not shown): ")
         if key:

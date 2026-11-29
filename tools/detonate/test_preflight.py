@@ -35,16 +35,17 @@ def cap(name):
 
 
 class FakeHost:
-    def __init__(self, hotspot=True, fakenet=True, marker_seen=True, mode="windows", uplink=True):
-        self.hotspot, self.fakenet, self.marker_seen, self.uplink = hotspot, fakenet, marker_seen, uplink
-        self.started = []
+    def __init__(self, hotspot=True, fakenet=True, marker_seen=True, mode="windows"):
+        self.hotspot, self.fakenet, self.marker_seen = hotspot, fakenet, marker_seen
+        self.started, self.stopped = [], []
         self.markers = []
 
     def hotspot_up(self):
         return self.hotspot
 
-    def uplink_free(self):
-        return self.uplink
+    def stop_hotspot(self):
+        self.stopped.append("hotspot")
+        self.hotspot = False
 
     def start_hotspot(self):
         self.started.append("hotspot")
@@ -81,6 +82,7 @@ GREEN = {
     "wifi": ("shell", r"dumpsys wifi", cap("dumpsys_wifi_on_lab.txt")),
     "offflag": ("su", r"test -e \S*/off", ""),
     "jail": ("su", r"lab-net\.sh check", "JAIL_OK\n"),
+    "uplink": ("su", r"lab-net\.sh probe", "probe: no uplink\n__probe=0\n"),
     "probe": ("shell", r"nc 93\.184\.216\.34 80", ""),
     "ping": ("shell", r"ping -c1 -W2 1\.1\.1\.1", "BLOCKED\n"),
     "anubee": ("su", r"test -x", "ANUBEE_OK\n"),
@@ -369,38 +371,46 @@ def test_windows_host_commands():
     check(h.fakenet_contains("x.example") is False, "missing log -> marker not found")
 
 
-def test_parse_uplink():
-    p = preflight.parse_uplink
-    check(p("uplink: None\r\n") is True and p("uplink: LocalAccess\n") is True, "None and LocalAccess are free")
-    check(p("uplink: InternetAccess\n") is False and p("uplink: ConstrainedInternetAccess\n") is False, "internet levels are not")
-    check(p("uplink: LocalAccess\nuplink: InternetAccess\n") is False, "any internet profile loses")
-    for bad in ("", "uplink: noprofile\n", "garbage", "uplink: LocalAccess\nWARNING: x\n", "uplink: Weird\n",
-                "Uplink: None\n"):
-        check(p(bad) is None, f"unclear output {bad!r} is None")
+def _uplink(reply):
+    return ("su", r"lab-net\.sh probe", reply)
 
 
-def test_no_uplink_check_windows():
-    for up, want in ((True, True), (False, False), (None, False)):
-        rc, out, _ = run(adb_with(), FakeHost(uplink=up))
-        line = [l for l in out.splitlines() if "no uplink" in l and l.startswith("[")]
-        check((rc == 0) == want and line and line[0].startswith("[ok]" if want else "[FAIL]"),
-              f"uplink={up}: rc={rc} {line}")
-    adb = adb_with()
-    run(adb, FakeHost(uplink=False))
-    check(not any("nc 93.184" in c for _, c in adb.calls), "no probe is sent while the uplink check fails")
-    for up in (False, None):
-        host = FakeHost(hotspot=False, uplink=up)
-        rc, out, _ = run(adb_with(), host)
-        check(rc != 0 and host.started == [] and "[FAIL] hotspot" in out,
-              f"uplink={up}: a down hotspot is not started over an internet-connected source: {host.started}\n{out}")
+def test_no_uplink_is_proven_from_the_phone():
+    rc, out, _ = run(adb_with())
+    check(rc == 0 and "[ok] no uplink" in out, f"probe says nothing answered -> ok:\n{out}")
+    for reply, why in (("probe: 1.1.1.1 ping reachable\n__probe=3\n", "reachable"),
+                       ("lab-net: probe: could not open the probe holes\n__probe=1\n", "error"),
+                       ("", "no reply"), ("probe: no uplink\n", "no exit status"),
+                       ("probe: no uplink\n__probe=3\n", "mixed")):
+        adb, host = adb_with(uplink=_uplink(reply)), FakeHost()
+        rc, out, _ = run(adb, host)
+        check(rc != 0 and "[FAIL] no uplink" in out, f"{why}: refused:\n{out}")
+        check(not any("nc 93.184" in c or "ping -c1" in c for _, c in adb.calls), f"{why}: no leak probe after it")
+    adb, host = adb_with(uplink=_uplink("probe: 1.1.1.1 tcp/443 reachable\n__probe=3\n")), FakeHost()
+    rc, out, _ = run(adb, host)
+    check(host.stopped == ["hotspot"] and "reaches the internet" in out and "1.1.1.1 tcp/443" in out,
+          f"internet found: the hotspot is stopped and the reason shown: {host.stopped}\n{out}")
+
+
+def test_no_uplink_probe_needs_the_jail():
+    adb = adb_with(jail=("su", r"lab-net\.sh check", ""))
+    rc, out, _ = run(adb)
+    check(rc != 0 and not any("lab-net.sh probe" in c for _, c in adb.calls), "no probe holes without a verified jail")
+    adb = adb_with(sim=("shell", r"getprop gsm\.sim\.state", "READY\n"))
+    run(adb)
+    check(not any("lab-net.sh probe" in c for _, c in adb.calls), "no probe while any fatal check failed")
 
 
 def test_no_uplink_router_attestation():
     rc, out, _ = run(adb_with(), FakeHost(), cfg(hotspot_mode="router"))
     check(rc != 0 and "[FAIL] no uplink" in out, f"router without attestation is refused:\n{out}")
-    rc, out, _ = run(adb_with(), FakeHost(uplink=None), cfg(hotspot_mode="router", router_attested=True,
-                                                            router_attested_at="2026-11-29T10:00:00"))
-    check(rc == 0 and "[ok] no uplink" in out and "2026-11-29T10:00:00" in out, f"attested router passes:\n{out}")
+    att = cfg(hotspot_mode="router", router_attested=True, router_attested_at="2026-11-29T10:00:00")
+    rc, out, _ = run(adb_with(), FakeHost(), att)
+    check(rc == 0 and "[ok] no uplink" in out, f"attested router with a clean probe passes:\n{out}")
+    host = FakeHost()
+    rc, out, _ = run(adb_with(uplink=_uplink("probe: 1.1.1.1 ping reachable\n__probe=3\n")), host, att)
+    check(rc != 0 and "[FAIL] no uplink" in out and host.stopped == [],
+          f"the probe overrules the attestation (router is not ours to stop):\n{out}")
 
 
 def test_guard_shows_host_value_errors_only():
@@ -418,25 +428,23 @@ def test_guard_shows_host_value_errors_only():
           f"adb-side error text never shown: {out}")
 
 
-def test_windows_host_uplink_free():
+def test_windows_host_stops_the_hotspot():
     from anubee_host.preflight import WindowsHost
     seen = []
 
     class R:
-        def __init__(self, out="", rc=0):
-            self.stdout, self.returncode = out.encode(), rc
-    for text, want in (("uplink: InternetAccess\r\n", False), ("uplink: LocalAccess\r\n", True),
-                       ("garbage\r\n", None), ("", None)):
-        def runner(argv, **kw):
-            seen.append(argv)
-            return R(argv[-1] + "\n") if argv[0] == "wslpath" else R(text)
-        h = WindowsHost(cfg(), runner=runner)
-        check(h.uplink_free() is want, f"{text!r} -> {want}")
+        stdout, returncode = b"", 0
+
+    def runner(argv, **kw):
+        seen.append(argv)
+        r = R()
+        if argv[0] == "wslpath":
+            r.stdout = (argv[-1] + "\n").encode()
+        return r
+    WindowsHost(cfg(), runner=runner).stop_hotspot()
     ps = [a for a in seen if a[0] == "powershell.exe"]
-    check(ps and ps[0][-1] == "uplink" and "-File" in ps[0] and ps[0][ps[0].index("-File") + 1].endswith("hotspot.ps1"),
-          f"runs hotspot.ps1 uplink: {ps[:1]}")
-    src = open(os.path.join(HERE, "anubee_host", "hotspot.ps1")).read()
-    check("GetNetworkConnectivityLevel" in src and "'Ethernet'" in src and "uplink" in src, "the ps1 reads the level of the Ethernet profile")
+    check(ps and ps[-1][-1] == "stop" and ps[-1][ps[-1].index("-File") + 1].endswith("hotspot.ps1"),
+          f"runs hotspot.ps1 stop: {ps}")
 
 
 def main():
@@ -460,11 +468,11 @@ def main():
     test_anubee_missing()
     test_stops_at_first_adb_failure()
     test_windows_host_commands()
-    test_parse_uplink()
-    test_no_uplink_check_windows()
+    test_no_uplink_is_proven_from_the_phone()
+    test_no_uplink_probe_needs_the_jail()
     test_no_uplink_router_attestation()
     test_guard_shows_host_value_errors_only()
-    test_windows_host_uplink_free()
+    test_windows_host_stops_the_hotspot()
     print(f"test_preflight: {checks} checks, {failures} failures")
     return 1 if failures else 0
 

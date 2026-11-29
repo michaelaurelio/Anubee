@@ -50,7 +50,8 @@ def _lab(who, adb):
 
 def _setup(args, adb) -> int:
     lab = _lab("detonate setup", adb)
-    return 2 if lab is None else setupmod.setup_main(lab[0], lab[2], lab[1])
+    return 2 if lab is None else setupmod.setup_main(lab[0], lab[2], lab[1],
+                                                     make_host=lambda c: _host(c, "detonate setup"))
 
 
 def _relearn(args, adb) -> int:

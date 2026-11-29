@@ -46,15 +46,12 @@ class Clock:
 
 
 class Host:
-    def __init__(self, out="", uplink=True):
-        self.out, self.started, self.uplink = out, 0, uplink
+    def __init__(self, out=""):
+        self.out, self.started = out, 0
 
     def start_hotspot(self):
         self.started += 1
         return self.out
-
-    def uplink_free(self):
-        return self.uplink
 
 
 class Runner:
@@ -139,14 +136,14 @@ def answers(mapping):
 
 
 def run_setup(tmp, f, ask, host=None, getpass=None, which=lambda t: "/usr/bin/" + t, check_rc=0, cfg=None,
-              runner=None):
+              runner=None, make_host=None):
     cfg = cfg or lab(tmp)
     host = host or Host()
     sleeps = []
     runner = runner or Runner()
     rc, out, err = captured(setupmod.setup_main, cfg, f, host, ask, getpass=getpass or (lambda p: CRED),
                             which=which, check=lambda a, c, h: check_rc, sleep=sleeps.append,
-                            runner=runner, cfg_path=str(tmp / "lab.json"), anubee_bin=tools_dir(tmp) if not (tmp / "tools").exists()
+                            runner=runner, make_host=make_host, cfg_path=str(tmp / "lab.json"), anubee_bin=tools_dir(tmp) if not (tmp / "tools").exists()
                             else tmp / "tools" / "anubee")
     return rc, out, err, cfg, host
 
@@ -200,15 +197,30 @@ def test_setup_installs_jail_and_boot_hook():
         check(out.count("giveaway") == 1, "giveaways shown once")
 
 
-def test_setup_refuses_a_windows_hotspot_with_an_uplink():
-    for label, up in (("internet access", False), ("unclear", None)):
-        with tempfile.TemporaryDirectory() as d:
-            tmp = Path(d)
-            f = setup_phone()
-            rc, out, err, cfg, host = run_setup(tmp, f, answers(YES), host=Host(uplink=up))
-            check(rc == 1 and "no uplink" in err, f"{label}: refused: {rc} {err!r}")
-            check(f.calls == [] and host.started == 0, f"{label}: phone untouched and hotspot not started")
-            check(not (tmp / "lab.json").exists(), f"{label}: nothing saved")
+def test_setup_builds_the_host_for_the_chosen_mode():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        old, new, made = Host(), Host(), []
+        a = dict(YES)
+        a["mode"] = "windows"
+        c = LabConfig(**{**lab(tmp).__dict__, "hotspot_mode": "router", "router_attested": True})
+        rc, out, err, cfg, _ = run_setup(tmp, setup_phone(), answers(a), host=old, cfg=c,
+                                         make_host=lambda c2: made.append(c2.hotspot_mode) or new)
+        check(rc == 0 and made == ["windows"] and new.started == 1 and old.started == 0,
+              f"router -> windows: a windows host is built and used: {rc} {err!r} {made} {new.started} {old.started}")
+
+
+def test_setup_keeps_an_existing_keystores_password():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cfg = lab(tmp)
+        Path(cfg.keystore).write_bytes(b"old jks")
+        a = dict(YES)
+        a["keystore"] = "y"
+        rc, out, err, cfg, _ = run_setup(tmp, setup_phone(), answers(a), cfg=cfg,
+                                         getpass=lambda p: KS if "keystore" in p else CRED)
+        check(config.read_secret("keystore", cfg.profile_dir) is None and "already exists" in err and KS not in out + err,
+              f"a new password is not stored over an existing keystore: {config.read_secret('keystore', cfg.profile_dir)!r} {err!r}")
 
 
 def test_setup_router_needs_a_typed_attestation():
@@ -1014,7 +1026,8 @@ def main():
     test_detonate_passes_stored_keystore_secret()
     test_setup_reports_missing_tools_in_one_line()
     test_setup_installs_jail_and_boot_hook()
-    test_setup_refuses_a_windows_hotspot_with_an_uplink()
+    test_setup_builds_the_host_for_the_chosen_mode()
+    test_setup_keeps_an_existing_keystores_password()
     test_setup_router_needs_a_typed_attestation()
     test_setup_creates_the_lab_keystore_once()
     test_setup_fills_an_empty_python_win()

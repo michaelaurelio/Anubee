@@ -103,20 +103,18 @@ def user0_unlocked(dumpsys_user: str) -> bool:
     return False
 
 
-def parse_uplink(ps_output: str):
-    """The hotspot profile's connectivity levels: True (all None/LocalAccess), False (a level that reaches
-    the internet), None (anything else, including no output or an extra line)."""
-    lines = [l.strip() for l in ps_output.splitlines() if l.strip()]
-    levels = []
-    for l in lines:
-        m = re.fullmatch(r"uplink: (\w+)", l)
-        if not m:
-            return None
-        levels.append(m.group(1))
-    if not levels or any(v not in ("None", "LocalAccess", "InternetAccess", "ConstrainedInternetAccess")
-                         for v in levels):
-        return None
-    return all(v in ("None", "LocalAccess") for v in levels)
+def parse_probe(reply: str):
+    """`lab-net.sh probe; echo __probe=$?` -> (True, lines): nothing answered; (False, lines): something
+    answered; (None, lines): no clear verdict. Pass needs exit 0 AND the "no uplink" line."""
+    m = re.search(r"(?:^|\n)__probe=(\d+)\s*$", reply)
+    lines = [l.strip() for l in reply[:m.start()].splitlines() if l.strip()] if m else []
+    if not m:
+        return None, lines
+    if m.group(1) == "0" and "probe: no uplink" in lines and not any("reachable" in l for l in lines):
+        return True, lines
+    if m.group(1) == "3":
+        return False, lines
+    return None, lines
 
 
 def setting_on(value: str) -> bool:
@@ -157,6 +155,9 @@ class RouterHost:
     def start_hotspot(self):
         pass
 
+    def stop_hotspot(self):
+        pass
+
     def fakenet_up(self):
         try:
             with socket.create_connection((_check_ip(self.cfg.lab_ip), FAKENET_PORT), timeout=2):
@@ -191,25 +192,23 @@ class WindowsHost(RouterHost):
         ip = _check_ip(self.cfg.lab_ip)
         return ip in self._ps(f"Get-NetIPAddress -IPAddress {ip} -ErrorAction SilentlyContinue")
 
-    def start_hotspot(self):
+    def _hotspot_ps1(self, action):
         ps1 = self._win(Path(__file__).with_name("hotspot.ps1"))
-        r = self.runner(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, "start"],
+        r = self.runner(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, action],
                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return r.stdout.decode("utf-8", "replace")
+
+    def start_hotspot(self):
+        return self._hotspot_ps1("start")
+
+    def stop_hotspot(self):
+        return self._hotspot_ps1("stop")
 
     def fakenet_up(self):
         ip = _check_ip(self.cfg.lab_ip)
         return "up" in self._ps(
             f"if (Get-NetTCPConnection -LocalAddress {ip} -LocalPort {FAKENET_PORT} -State Listen "
             f"-ErrorAction SilentlyContinue) {{'up'}}")
-
-    def uplink_free(self):
-        """True only when every connection profile the hotspot may share from (hotspot.ps1 picks the one named
-        "Ethernet") reports None or LocalAccess. False: it reports internet access. None: unclear."""
-        ps1 = self._win(Path(__file__).with_name("hotspot.ps1"))
-        r = self.runner(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, "uplink"],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return parse_uplink(r.stdout.decode("utf-8", "replace"))
 
     def start_fakenet(self):
         if not self.cfg.python_win:
@@ -223,19 +222,25 @@ class WindowsHost(RouterHost):
         _sleep(3)
 
 
-def no_uplink(cfg: LabConfig, host) -> Check:
-    """Fatal unless the Wi-Fi the phone joins is proven to have no way out: Windows mode asks the shared
-    connection profile; router mode needs the typed attestation stored by setup."""
-    if cfg.hotspot_mode == "router":
-        if cfg.router_attested:
-            return Check("no uplink", True, f"router attested to have no WAN cable ({cfg.router_attested_at or 'undated'})")
+def no_uplink(adb, cfg: LabConfig, host) -> Check:
+    """Fatal unless the lab Wi-Fi is proven, from the phone, to lead nowhere: lab-net.sh probe sends to two
+    public addresses through root-only holes in the jail and must get no answer. Windows can route its hotspot
+    out through any connection with internet whatever the hotspot shares from, so its settings prove nothing.
+    Router mode also needs the attestation stored by setup. Internet found: a Windows hotspot is stopped."""
+    if cfg.hotspot_mode == "router" and not cfg.router_attested:
         return Check("no uplink", False, "router mode needs the no-WAN attestation: run anubee detonate setup")
-    free = host.uplink_free()
+    free, lines = parse_probe(adb.su(f"sh {JAIL_SCRIPT} probe; echo __probe=$?"))
     if free is True:
-        return Check("no uplink", True, "the hotspot's source connection has no internet access")
+        return Check("no uplink", True, "test traffic to the internet, let through the jail, got no answer")
     if free is False:
-        return Check("no uplink", False, "the hotspot's source connection reaches the internet: unplug it")
-    return Check("no uplink", False, "could not tell whether the hotspot's source connection reaches the internet")
+        stopped = ""
+        if cfg.hotspot_mode == "windows":
+            host.stop_hotspot()
+            stopped = "; the hotspot was stopped"
+        return Check("no uplink", False, "the lab Wi-Fi reaches the internet (" + "; ".join(lines)[:160] +
+                     f"){stopped}. Give the hotspot a source with no internet, or use a router with no WAN cable")
+    return Check("no uplink", False, "could not tell whether the lab Wi-Fi reaches the internet" +
+                 (f" ({'; '.join(lines)[:160]})" if lines else ""))
 
 
 # ---- the checks -----------------------------------------------------------
@@ -305,16 +310,11 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
         return Check("usb tethering", not bad, f"sys.usb.config={v!r}" + (" (tethering or unreadable)" if bad else ""))
     add(_guard("usb tethering", usb))
 
-    uplink_ok = add(_guard("no uplink", lambda: no_uplink(cfg, host), show=True))
-
     def hotspot():
         if cfg.hotspot_mode == "router":
             return Check("hotspot", True, "router mode: not managed here", fatal=False, skip=True)
         if host.hotspot_up():
             return Check("hotspot", True, f"up on {cfg.lab_ip}")
-        if not uplink_ok:
-            # never bring the hotspot up over a source that may reach the internet
-            return Check("hotspot", False, "not started: the no-uplink check failed")
         host.start_hotspot()
         up = host.hotspot_up()
         return Check("hotspot", up, "started" if up else f"not up on {cfg.lab_ip} after start")
@@ -351,7 +351,10 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
         return Check("jail", True, "applied, first in chain, no off-flag")
     jail_ok = add(_guard("jail", jail))
 
-    # active probes only once everything that could make them leak has passed
+    # active probes only once everything that could make them leak has passed; the uplink probe first,
+    # and the leak probes only after it
+    if jail_ok and all(c.ok or not c.fatal for c in out):
+        add(_guard("no uplink", lambda: no_uplink(adb, cfg, host), show=True))
     if jail_ok and all(c.ok or not c.fatal for c in out):
         def probe():
             marker = f"lab-preflight-{secrets.token_hex(6)}.example"

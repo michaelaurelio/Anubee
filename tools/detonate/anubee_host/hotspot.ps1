@@ -1,4 +1,5 @@
-# Start/stop the Windows Mobile Hotspot, sharing from the unplugged "Ethernet" port (so it leads nowhere).
+# Start/stop the Windows Mobile Hotspot, sharing from the "Ethernet" profile. Windows may still route hotspot
+# clients out through another connection with internet, so this proves nothing: `detonate check` tests it from the phone.
 param([string]$Action = "start")
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
@@ -6,9 +7,6 @@ $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
 function Await($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }
 $ni = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
 $src = $ni::GetConnectionProfiles() | Where-Object { $_.ProfileName -eq 'Ethernet' }
-# the shared profile must not reach the internet: one "uplink: <level>" line per matching profile
-function Get-UplinkLevel { param($p) @($p) | ForEach-Object { "uplink: $($_.GetNetworkConnectivityLevel())" } }
-if ($Action -eq 'uplink') { if ($src) { Get-UplinkLevel $src } else { "uplink: noprofile" }; exit }
 $m = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType = WindowsRuntime]::CreateFromConnectionProfile($src)
 $rt = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]
 if ($Action -eq 'stop') { $r = Await ($m.StopTetheringAsync()) $rt } else { $r = Await ($m.StartTetheringAsync()) $rt }

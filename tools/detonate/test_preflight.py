@@ -388,6 +388,11 @@ def test_no_uplink_check_windows():
     adb = adb_with()
     run(adb, FakeHost(uplink=False))
     check(not any("nc 93.184" in c for _, c in adb.calls), "no probe is sent while the uplink check fails")
+    for up in (False, None):
+        host = FakeHost(hotspot=False, uplink=up)
+        rc, out, _ = run(adb_with(), host)
+        check(rc != 0 and host.started == [] and "[FAIL] hotspot" in out,
+              f"uplink={up}: a down hotspot is not started over an internet-connected source: {host.started}\n{out}")
 
 
 def test_no_uplink_router_attestation():

@@ -305,13 +305,16 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
         return Check("usb tethering", not bad, f"sys.usb.config={v!r}" + (" (tethering or unreadable)" if bad else ""))
     add(_guard("usb tethering", usb))
 
-    add(_guard("no uplink", lambda: no_uplink(cfg, host), show=True))
+    uplink_ok = add(_guard("no uplink", lambda: no_uplink(cfg, host), show=True))
 
     def hotspot():
         if cfg.hotspot_mode == "router":
             return Check("hotspot", True, "router mode: not managed here", fatal=False, skip=True)
         if host.hotspot_up():
             return Check("hotspot", True, f"up on {cfg.lab_ip}")
+        if not uplink_ok:
+            # never bring the hotspot up over a source that may reach the internet
+            return Check("hotspot", False, "not started: the no-uplink check failed")
         host.start_hotspot()
         up = host.hotspot_up()
         return Check("hotspot", up, "started" if up else f"not up on {cfg.lab_ip} after start")

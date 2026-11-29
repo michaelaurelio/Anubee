@@ -343,10 +343,6 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
 
 ### Run view: upstream follow-ups from the Desktop Run tab — 2026-11-29
 
-- `tools/mod-view/view.css` sets `font-family: var(--font)` on `:host` and assumes
-  the host's `--font` is a family list. A host whose `--font` is a shorthand
-  (size/weight included) must override it. Upstream fix: a view-owned `--mv-font`
-  family token that hosts set.
 - The view model has no type guards: a record with a wrong-typed field (for
   example `argv` as a string, or a non-string `dest` / `path`) throws in
   `buildView`. Desktop now shows an error message for it; the HTML report would

@@ -2136,9 +2136,11 @@ flowchart LR
   (a Promise) replaces the page's clipboard for the Copy buttons ("Copied" on
   resolve, "Select and copy" on reject), and `opts.openLink(url)` takes clicks on
   `attack.mitre.org` links instead of letting them navigate. With no `opts` the
-  standalone page behaves as before. In `view.css`, `:host` holds only the actor
-  alias tokens and the body rules; colour tokens and the light/dark choice come
-  from the host page by inheritance. `renderView` output does not change; a
+  standalone page behaves as before. In `view.css`, `:host` holds the actor
+  alias tokens, the view-owned `--mv-font` family list, the body rules, and
+  Desktop-scoped (`:host ...`) layout/density overrides (`13px` type, `6px`
+  radii, flat hairline-bordered panels); colour tokens and the light/dark choice
+  come from the host page by inheritance. `renderView` output does not change; a
   wrapper element, if wanted, belongs to the host.
 - **Defanged network values.** Anything the sample produced that could become a
   live link when pasted elsewhere is shown defanged; only the ATT&CK links, the

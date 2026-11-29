@@ -5,7 +5,7 @@
 #      (fakenet.py on $LAB); anything else leaving on ANY interface except loopback is
 #      dropped (IPv6 included). Only on Wi-Fi are allowed: DHCP renew to broadcast/$LAB,
 #      the fakenet ports on $LAB, and ICMPv6 neighbour/router discovery + MLDv2
-#      (types 133/135/136/143) -- no other ICMPv6, so ping can't carry data out.
+#      (types 133/135/136/143, to fe80::/10 or ff02::/16 only) -- no other ICMPv6, so ping can't carry data out.
 #      FORWARD is dropped outright. Fails closed: on any other Wi-Fi network nothing gets
 #      out, because $LAB isn't there. `on` exits non-zero if iptables is missing or any
 #      rule fails. on/off/reapply are serialised by a mkdir lock under $LAB_DIR.
@@ -15,8 +15,9 @@ IF=wlan0
 D=${LAB_DIR:-/data/adb/anubee-lab}
 OFF_FLAG=$D/off      # present = jail deliberately switched off; the watchdog leaves it alone
 LOCK=$D/lock
-IPT4="iptables -w"
-IPT6="ip6tables -w"
+BOOT_ID_FILE=${LAB_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}
+IPT4="iptables -w 10"
+IPT6="ip6tables -w 10"
 
 # lab.conf holds LAB=<ip> and IF=<iface>; parsed, never sourced (this runs as root)
 conf_get() { sed -n "s/^$1=//p" "$D/lab.conf" 2>/dev/null | tail -n 1 | tr -d "\"' \r"; }
@@ -39,23 +40,36 @@ valid_ip "$LAB" || { echo "lab-net: bad LAB '$LAB' in lab.conf" >&2; exit 1; }
 case "$IF" in ''|*[!A-Za-z0-9_.-]*) echo "lab-net: bad IF '$IF' in lab.conf" >&2; exit 1 ;; esac
 
 # --- serialisation -----------------------------------------------------------------
-# mkdir lock holding the owner's pid. A holder that is gone is stale and is broken at once;
-# a live holder is waited for up to $LAB_LOCK_WAIT seconds, then we give up (never run
-# concurrently). A lock with no pid file (crashed between mkdir and write) is broken after
-# the same timeout.
+# mkdir lock holding the owner's boot id and pid. The lock lives under /data and survives a
+# reboot, where a reused pid would look alive, so a lock from another boot is stale. A holder
+# that is gone or from another boot is broken at once; a live holder is waited for up to
+# $LAB_LOCK_WAIT seconds, then we give up (never run concurrently). A lock with no pid file
+# (crashed between mkdir and write) is broken after the same timeout.
 HAVE_LOCK=
+# break_lock <pid-read-earlier>: move the lock aside, then delete it only if the pid inside
+# still is the one we judged stale, so two waiters can't both break it (or break a new lock).
+break_lock() {
+    mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null || return 0
+    if [ "$(cat "$LOCK.stale.$$/pid" 2>/dev/null)" = "$1" ]; then rm -rf "$LOCK.stale.$$"
+    else mv "$LOCK.stale.$$" "$LOCK" 2>/dev/null; fi
+}
 lock() {
     mkdir -p "$D" 2>/dev/null
     n=0; max=${LAB_LOCK_WAIT:-30}
+    cur=$(cat "$BOOT_ID_FILE" 2>/dev/null)
     while ! mkdir "$LOCK" 2>/dev/null; do
         p=$(cat "$LOCK/pid" 2>/dev/null)
-        if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$LOCK"; continue; fi
+        bid=$(cat "$LOCK/boot" 2>/dev/null)
+        if [ -n "$p" ] && { [ "$bid" != "$cur" ] || ! kill -0 "$p" 2>/dev/null; }; then
+            break_lock "$p"; continue
+        fi
         if [ "$n" -ge "$max" ]; then
-            [ -z "$p" ] && { rm -rf "$LOCK"; continue; }
+            [ -z "$p" ] && { break_lock ""; continue; }
             echo "lab-net: lock $LOCK held by pid $p, giving up" >&2; return 1
         fi
         n=$((n + 1)); sleep 1
     done
+    echo "$cur" > "$LOCK/boot"
     echo $$ > "$LOCK/pid"
     HAVE_LOCK=1
     trap unlock EXIT
@@ -75,7 +89,9 @@ rules_for() {
         echo "-j DROP" ;;
     ANUBEE_LAB_F6)
         for t in 133 135 136 143; do
-            echo "-o $IF -p ipv6-icmp -m icmp6 --icmpv6-type $t -j RETURN"
+            for d in fe80::/10 ff02::/16; do
+                echo "-d $d -o $IF -p ipv6-icmp -m icmp6 --icmpv6-type $t -j RETURN"
+            done
         done
         echo "-j DROP" ;;
     ANUBEE_LAB_FWD)

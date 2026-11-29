@@ -7,7 +7,7 @@ bin=$(basename "$0")
 [ -n "$SHIM_LOG" ] && echo "$bin $*" >> "$SHIM_LOG"
 case " $* " in *" $SHIM_FAIL_MATCH "*) [ -n "$SHIM_FAIL_MATCH" ] && exit 1 ;; esac
 table=filter
-if [ "$1" = "-w" ]; then shift; fi
+if [ "$1" = "-w" ]; then shift; case "$1" in [0-9]*) shift ;; esac; fi
 if [ "$1" = "-t" ]; then table=$2; shift 2; fi
 op=$1; chain=$2; shift 2
 f() { echo "$SHIM_STATE/$bin.$table.$1"; }

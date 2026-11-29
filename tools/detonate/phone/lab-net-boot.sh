@@ -14,11 +14,13 @@ tick() {
     return 0
 }
 
+# a lock file from before the reboot can only be stale (pid reuse would fool kill -0)
+rm -rf $D/lock
 if [ "$LAB_NET_ONCE" = 1 ]; then
     tick
 else
     (
-        until iptables -w -S OUTPUT >/dev/null 2>&1; do sleep 1; done
+        until iptables -w 10 -S OUTPUT >/dev/null 2>&1; do sleep 1; done
         while true; do
             tick
             sleep 5

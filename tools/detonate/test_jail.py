@@ -8,9 +8,14 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SHIM = os.path.join(HERE, "testdata", "shim")
+# run everything from a temp copy: exec from the repo checkout can be slow (e.g. a mounted drive)
+_TMP = tempfile.TemporaryDirectory()
+SHIM = os.path.join(_TMP.name, "shim")
+shutil.copytree(os.path.join(HERE, "testdata", "shim"), SHIM)
 NET = os.path.join(HERE, "phone", "lab-net.sh")
-BOOT = os.path.join(HERE, "phone", "lab-net-boot.sh")
+BOOT = os.path.join(_TMP.name, "lab-net-boot.sh")
+shutil.copy(os.path.join(HERE, "phone", "lab-net-boot.sh"), BOOT)
+BOOT_ID = "boot-A"
 
 checks = 0
 failures = 0
@@ -35,6 +40,9 @@ class Env:
         os.makedirs(self.dir)
         os.makedirs(self.state)
         shutil.copy(NET, self.dir)
+        self.bootid = os.path.join(self._t.name, "boot_id")
+        with open(self.bootid, "w") as f:
+            f.write(BOOT_ID + "\n")
         if conf is not None:
             with open(os.path.join(self.dir, "lab.conf"), "w") as f:
                 f.write(conf)
@@ -42,7 +50,7 @@ class Env:
 
     def env(self, **extra):
         e = dict(os.environ, PATH=self.path, LAB_DIR=self.dir,
-                 SHIM_STATE=self.state, SHIM_LOG=self.log)
+                 SHIM_STATE=self.state, SHIM_LOG=self.log, LAB_BOOT_ID_FILE=self.bootid)
         e.update(extra)
         return e
 
@@ -73,8 +81,8 @@ def test_on_covers_all_interfaces_but_lo():
     r = e.net("on")
     log = e.logtext()
     check(r.returncode == 0, f"on exits 0 ({r.stderr})")
-    check("iptables -w -I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F\n" in log, "v4 filter jump at 1, all but lo")
-    check("ip6tables -w -I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F6\n" in log, "v6 filter jump at 1, all but lo")
+    check("iptables -w 10 -I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F\n" in log, "v4 filter jump at 1, all but lo")
+    check("ip6tables -w 10 -I OUTPUT 1 ! -o lo -j ANUBEE_LAB_F6\n" in log, "v6 filter jump at 1, all but lo")
     check("-I OUTPUT 1 -o wlan0 -j ANUBEE_LAB_F" not in log, "no Wi-Fi-only filter jump")
     e.close()
 
@@ -91,8 +99,9 @@ def test_on_rule_set_and_order():
         "-p tcp -j REJECT --reject-with tcp-reset",
         "-j DROP"], f"v4 chain content: {f4}")
     check(e.rules("ip6tables", "filter", "ANUBEE_LAB_F6") ==
-          [f"-o wlan0 -p ipv6-icmp -m icmp6 --icmpv6-type {t} -j RETURN" for t in (133, 135, 136, 143)]
-          + ["-j DROP"], "v6 chain: only RS/NS/NA/MLDv2 on wlan0, then DROP")
+          [f"-d {d} -o wlan0 -p ipv6-icmp -m icmp6 --icmpv6-type {t} -j RETURN"
+           for t in (133, 135, 136, 143) for d in ("fe80::/10", "ff02::/16")]
+          + ["-j DROP"], "v6 chain: only RS/NS/NA/MLDv2 to link-local/ff02 on wlan0, then DROP")
     check(e.rules("iptables", "filter", "ANUBEE_LAB_FWD") == ["-j DROP"] and
           e.rules("ip6tables", "filter", "ANUBEE_LAB_FWD") == ["-j DROP"], "FWD chains hold only DROP")
     check(e.rules("iptables", "filter", "FORWARD") == ["-j ANUBEE_LAB_FWD"] and
@@ -119,7 +128,7 @@ def test_fakenet_allowed_only_on_wifi():
     rets = [l for b, t, c in (("iptables", "filter", "ANUBEE_LAB_F"),
                               ("ip6tables", "filter", "ANUBEE_LAB_F6"))
             for l in e.rules(b, t, c) if l.endswith("-j RETURN")]
-    check(len(rets) == 8, f"eight RETURN rules (4 DHCP/fakenet + 4 ICMPv6): {rets}")
+    check(len(rets) == 12, f"twelve RETURN rules (4 DHCP/fakenet + 8 ICMPv6): {rets}")
     check(all("-o wlan0" in l for l in rets), f"every RETURN carries -o wlan0: {rets}")
     e.close()
 
@@ -286,9 +295,10 @@ def test_icmpv6_only_nd_and_mld_on_wifi():
     e = Env()
     e.net("on")
     f6 = e.rules("ip6tables", "filter", "ANUBEE_LAB_F6")
-    check(all("--icmpv6-type" in l and "-o wlan0" in l for l in f6 if l.endswith("RETURN")),
-          f"every v6 RETURN is typed and on wlan0: {f6}")
-    types = sorted(l.split("--icmpv6-type ")[1].split()[0] for l in f6 if "RETURN" in l)
+    check(all("--icmpv6-type" in l and "-o wlan0" in l and l.split()[1] in ("fe80::/10", "ff02::/16")
+              for l in f6 if l.endswith("RETURN")),
+          f"every v6 RETURN is typed, on wlan0 and link-local/ff02 only: {f6}")
+    types = sorted({l.split("--icmpv6-type ")[1].split()[0] for l in f6 if "RETURN" in l})
     check(types == ["133", "135", "136", "143"], f"RS/NS/NA/MLDv2 only: {types}")
     check(f6[-1] == "-j DROP" and not any(l == "-p icmpv6 -j RETURN" for l in f6), "untyped icmpv6 not allowed")
     e.close()
@@ -351,25 +361,28 @@ def test_every_call_uses_wait_flag():
     e.net("off")
     calls = [l for l in e.logtext().splitlines() if l.startswith(("iptables ", "ip6tables "))]
     check(len(calls) > 20, "calls were logged")
-    check(all(l.split()[1] == "-w" for l in calls), f"every call has -w: {[l for l in calls if l.split()[1] != '-w'][:3]}")
+    bad = [l for l in calls if l.split()[1:3] != ["-w", "10"]]
+    check(not bad, f"every call has -w 10: {bad[:3]}")
     e.close()
 
 
-def hold_lock(e, pid):
+def hold_lock(e, pid, boot=None):
     os.makedirs(os.path.join(e.dir, "lock"))
     if pid is not None:
         with open(os.path.join(e.dir, "lock", "pid"), "w") as f:
             f.write(str(pid))
+        with open(os.path.join(e.dir, "lock", "boot"), "w") as f:
+            f.write((boot or BOOT_ID) + "\n")
 
 
 def test_lock_serialises_on_and_off():
     e = Env()
     hold_lock(e, os.getpid())  # live holder
-    r = e.net("on", LAB_LOCK_WAIT="1")
+    r = e.net("on", LAB_LOCK_WAIT="0")
     check(r.returncode != 0 and "lock" in r.stderr, f"on refuses while lock held: {r.stderr!r}")
     check(e.logtext() == "", "no iptables call while another holder runs")
     open(os.path.join(e.dir, "x"), "w").close()
-    r = e.net("off", LAB_LOCK_WAIT="1")
+    r = e.net("off", LAB_LOCK_WAIT="0")
     check(r.returncode != 0 and not os.path.exists(os.path.join(e.dir, "off")), "off blocked too, flag untouched")
     check(os.path.exists(os.path.join(e.dir, "lock")), "live holder's lock left alone")
     e.close()
@@ -380,7 +393,7 @@ def test_lock_stale_is_broken_and_released():
     dead.wait()
     e = Env()
     hold_lock(e, dead.pid)
-    r = e.net("on", LAB_LOCK_WAIT="1")
+    r = e.net("on", LAB_LOCK_WAIT="0")
     check(r.returncode == 0 and e.net("check").returncode == 0, f"dead holder's lock broken ({r.stderr!r})")
     check(not os.path.exists(os.path.join(e.dir, "lock")), "lock released after on")
     e.net("off")
@@ -388,12 +401,12 @@ def test_lock_stale_is_broken_and_released():
     e.close()
     e = Env()
     hold_lock(e, None)  # crashed between mkdir and pid write
-    r = e.net("on", LAB_LOCK_WAIT="1")
+    r = e.net("on", LAB_LOCK_WAIT="0")
     check(r.returncode == 0, "pid-less lock broken after the timeout")
     e.close()
     e = Env()
     hold_lock(e, None)
-    e.net("on", SHIM_FAIL_MATCH="DNAT", LAB_LOCK_WAIT="1")
+    e.net("on", SHIM_FAIL_MATCH="DNAT", LAB_LOCK_WAIT="0")
     check(not os.path.exists(os.path.join(e.dir, "lock")), "lock released even when on fails")
     e.close()
 
@@ -407,9 +420,12 @@ def test_watchdog_rechecks_flag_under_lock():
     e.close()
     e = Env()
     hold_lock(e, os.getpid())
-    r = boot(e, LAB_LOCK_WAIT="1")
-    check("-I " not in e.logtext(), "watchdog tick does not run while off/on holds the lock")
-    check("FAILED" in open(os.path.join(e.dir, "watchdog.log")).read(), "lock timeout logged")
+    r = e.run(os.path.join(e.dir, "lab-net.sh"), "reapply", LAB_LOCK_WAIT="0")
+    check(r.returncode != 0 and "-I " not in e.logtext(), "reapply does not run while on/off holds the lock")
+    e.close()
+    e = Env()
+    boot(e, SHIM_FAIL_MATCH="DNAT")
+    check("FAILED" in open(os.path.join(e.dir, "watchdog.log")).read(), "failed reapply logged by the tick")
     e.close()
 
 
@@ -418,7 +434,7 @@ def test_off_writes_flag_while_holding_lock():
     e.net("on")
     # a live holder blocks off, so the flag cannot appear outside the lock
     hold_lock(e, os.getpid())
-    e.net("off", LAB_LOCK_WAIT="1")
+    e.net("off", LAB_LOCK_WAIT="0")
     check(not os.path.exists(os.path.join(e.dir, "off")), "flag not written without the lock")
     e.close()
 
@@ -449,6 +465,51 @@ def test_header_documents_limits():
     txt = open(NET).read().split("\nLAB=")[0]
     check("AF_PACKET" in txt, "header notes AF_PACKET bypass")
     check("133/135/136/143" in txt, "header states the ICMPv6 types")
+
+
+def test_lock_from_other_boot_is_stale():
+    # lock survives a reboot and its pid got reused by a live process: kill -0 passes, boot id differs
+    e = Env()
+    hold_lock(e, os.getpid(), boot="boot-OLD")
+    r = e.net("on", LAB_LOCK_WAIT="0")
+    check(r.returncode == 0 and e.net("check").returncode == 0, f"on breaks a lock from another boot ({r.stderr!r})")
+    e.close()
+
+
+def test_boot_clears_lock_and_applies_jail():
+    e = Env()
+    hold_lock(e, os.getpid(), boot="boot-OLD")
+    boot(e, LAB_LOCK_WAIT="0")
+    check(e.net("check").returncode == 0, "boot path with a pre-reboot lock applies the jail")
+    e.close()
+    e = Env()
+    hold_lock(e, os.getpid())  # same boot id, live pid: only the boot script's removal clears it
+    boot(e, LAB_LOCK_WAIT="0")
+    check(e.net("check").returncode == 0, "boot script removes the lock before its pass")
+    e.close()
+
+
+def test_live_holder_is_waited_for():
+    import time
+    e = Env()
+    hold_lock(e, os.getpid())
+    t = time.time()
+    r = e.net("on", LAB_LOCK_WAIT="1")
+    check(r.returncode != 0 and time.time() - t >= 1, "waits LAB_LOCK_WAIT seconds before giving up")
+    e.close()
+
+
+def test_break_lock_only_if_pid_unchanged():
+    snippet = ". %s/lab-net.sh nop >/dev/null 2>&1; break_lock %s"
+    for read_pid, stays in (("4242", False), ("1111", True)):
+        e2 = Env()
+        hold_lock(e2, 4242)
+        subprocess.run(["sh", "-c", snippet % (e2.dir, read_pid)], capture_output=True, text=True, env=e2.env())
+        check(os.path.exists(os.path.join(e2.dir, "lock")) == stays,
+              f"break_lock with pid read {read_pid} vs lock pid 4242: lock {'kept' if stays else 'removed'}")
+        if not stays:
+            check(not any(n.startswith("lock.stale") for n in os.listdir(e2.dir)), "no stale leftovers after a break")
+        e2.close()
 
 
 def test_sh_syntax():

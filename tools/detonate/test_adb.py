@@ -72,7 +72,7 @@ def test_exec_pull_state():
     src = io.BytesIO(b"payload")
     check(a.exec_in("tar x", src) == 0, "exec_in returns status")
     argv, kw = r.calls[0]
-    check(argv == ["adb", "exec-in", "tar x"] and kw.get("stdin") is src, f"exec_in {argv}")
+    check(argv == ["adb", "exec-in", "tar x"] and kw.get("input") == b"payload" and "stdin" not in kw, f"exec_in {argv}")
     r = Runner(out=b"data", rc=3)
     a = Adb(runner=r)
     sink = io.BytesIO()

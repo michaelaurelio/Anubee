@@ -112,6 +112,16 @@ def test_quarantine_disables_instead_of_uninstalling():
     check(w, "unknown package warned")
 
 
+def test_quarantine_reports_a_failed_disable():
+    f = make_phone()
+    f.script.insert(0, ("su", r"pm disable-user", "Exception: Unknown package\n"))
+    w = phonestate.quarantine(f, PKG)
+    check(len(w) == 1 and "disable" in w[0] and PKG in w[0], f"failure reported: {w}")
+    f = make_phone()
+    f.script.insert(0, ("su", r"pm disable-user", ""))
+    check(phonestate.quarantine(f, PKG) != [], "empty reply is not success")
+
+
 def test_baseline_roundtrip():
     with tempfile.TemporaryDirectory() as d:
         check(phonestate.load_baseline(d) is None, "missing -> None")

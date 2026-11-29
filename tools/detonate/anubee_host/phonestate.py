@@ -130,7 +130,9 @@ def quarantine(adb, pkg) -> list:
     if not pkg or not _PKG_RE.match(pkg):
         return [f"cannot quarantine a package with an odd or unknown name: {pkg!r}"]
     adb.shell(f"am force-stop {sh_quote(pkg)}")
-    adb.su(f"pm disable-user --user 0 {sh_quote(pkg)}")
+    out = adb.su(f"pm disable-user --user 0 {sh_quote(pkg)}")
+    if "disabled" not in out:
+        return [f"could not disable {pkg} (reply: {' '.join(out.split())[:120]!r}): stop it by hand"]
     return []
 
 

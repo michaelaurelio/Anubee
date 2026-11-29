@@ -29,6 +29,8 @@ GRANT_ORDER = ("overlay", "storage", "runtime", "notif", "a11y")
 PRE_GRANT_MAX = 60          # seconds to watch the sample before the grants
 START_TRIES = 30
 STOP_TRIES = 60
+START_JOIN = 2             # seconds to give the detached start before polling
+JOIN_TIMEOUT = 30          # finalize waits this long for a slow start thread
 HERE = Path(__file__).resolve().parent
 BASE_PROFILE = HERE.parent / "profiles" / "base-android-16.json"
 MOD_FINDINGS = HERE.parents[1] / "anubee-mcp" / "mod_findings.py"
@@ -191,7 +193,8 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
             fn_offset = 0
 
         st = {"pkg": None, "attempted": False, "tracer_launched": False, "started": False, "stuck": False,
-              "phase": "install", "signalled": None, "aborted": []}
+              "phase": "install", "signalled": None, "aborted": [], "thread": None, "start_error": None,
+              "late": False, "warns": []}
         marks_path = f"{dev}/run.jsonl.marks"
 
         def mark(label):
@@ -287,10 +290,14 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                 raise RuntimeError("could not write go.sh on the phone")
             st["tracer_launched"] = True          # from here the stop path always runs
             # su keeps adb attached until its child exits, so the start runs in a thread
-            t = threading.Thread(target=lambda: adb.su(
-                f"cd {q(dev)} && setsid sh {q(dev + '/go.sh')} > /dev/null 2>&1 < /dev/null &"), daemon=True)
+            def start_tracer():
+                try:
+                    adb.su(f"cd {q(dev)} && setsid sh {q(dev + '/go.sh')} > /dev/null 2>&1 < /dev/null &")
+                except Exception as e:  # noqa: BLE001
+                    st["start_error"] = f"{type(e).__name__}: {e}"
+            t = st["thread"] = threading.Thread(target=start_tracer, daemon=True)
             t.start()
-            t.join(2)
+            t.join(START_JOIN)
             for _ in range(START_TRIES):
                 if adb.su(f"grep -qs 'stealthy: net' {q(dev + '/console.log')} && echo y || echo n").strip() == "y":
                     break
@@ -312,6 +319,8 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
             clock.sleep(max(0, total - pre))
 
         def on_signal(sig, frame):
+            if st["signalled"] is not None:
+                return                       # already stopping: a second signal must not escape
             st["signalled"] = sig
             raise KeyboardInterrupt
         sigs = [signal.SIGINT, signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
@@ -344,6 +353,10 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                 except OSError as e:
                     warnings.append(f"could not write meta {k}: {e}")
 
+            def add_warn(msg):
+                st["warns"].append(msg)
+                mset("warn", "; ".join(st["warns"]))
+
             def add_abort(x):
                 if x not in st["aborted"]:
                     st["aborted"].append(x)
@@ -365,6 +378,10 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                     clock.sleep(1)
                 st["stuck"] = adb.su("pidof anubee || echo none").strip() != "none"
 
+            if st["thread"] is not None:
+                st["thread"].join(JOIN_TIMEOUT)
+            if st["start_error"]:
+                add_warn(f"start thread: {st['start_error']}")
             if st["tracer_launched"]:
                 try:
                     _step(stop)
@@ -428,6 +445,9 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                 collected = False
             if not collected:
                 add_abort("collect")
+            if prep.pkg and st["pkg"] is None and PKG_RE.match(prep.pkg):
+                st["pkg_guess"] = prep.pkg      # never confirmed by the install diff: still clean it up
+            pkg_for_cleanup = st["pkg"] or st.get("pkg_guess")
 
             after = None
             try:
@@ -438,16 +458,19 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                 warnings.append(f"after-snapshot failed: {e}")
             try:
                 if collected:
-                    warnings += _step(lambda: phonestate.cleanup(adb, st["pkg"], before, after if after is not None else before))
+                    warnings += _step(lambda: phonestate.cleanup(adb, pkg_for_cleanup, before, after if after is not None else before))
                 else:
                     # evidence is still on the phone: keep the sample installed but stopped and disabled
-                    targets = [st["pkg"]] if st["pkg"] else []
+                    targets = [pkg_for_cleanup] if pkg_for_cleanup else []
                     if after is not None:
                         targets += [p[8:] for p in phonestate.diff(before, after).get("packages", {}).get("added", [])]
                     if not targets:
                         warnings.append("collect failed and the sample package is unknown: check the phone by hand")
                     for tg in dict.fromkeys(targets):
-                        warnings += _step(lambda tg=tg: phonestate.quarantine(adb, tg))
+                        qw = _step(lambda tg=tg: phonestate.quarantine(adb, tg))
+                        warnings += qw
+                        if qw:
+                            add_warn("quarantine-failed")
             except Exception as e:  # noqa: BLE001
                 warnings.append(f"cleanup failed: {e}")
             if collected:
@@ -456,6 +479,11 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                         warnings.append("phone not reachable: work dir not removed")
                     else:
                         _step(lambda: adb.su(f"rm -rf {q(dev)}"))
+                        if st["tracer_launched"]:      # a slow start may have brought the tracer up after the stop
+                            if adb.su("pidof anubee || echo none").strip() != "none":
+                                st["late"] = True
+                                add_warn("late-tracer")
+                                adb.su("kill -INT $(pidof anubee)")
                 except Exception as e:  # noqa: BLE001
                     warnings.append(f"could not remove {dev}: {e}")
             # 15. verify
@@ -463,6 +491,8 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
                 is_clean, why = _step(lambda: phonestate.is_clean(adb, baseline))
             except Exception as e:  # noqa: BLE001
                 is_clean, why = False, [f"could not verify: {e}"]
+            if st["late"]:
+                is_clean = False
             if not is_clean:
                 if collected:
                     add_abort("dirty")

@@ -116,7 +116,7 @@ def make_phone(**over):
             "    runtime permissions:\n      android.permission.READ_SMS: granted=false\n"
             "      android.permission.CAMERA: granted=false\n\n  other\n")),
         ("su", r"dpm remove-active-admin", rm_admin),
-        ("su", r"pm disable-user", ""),
+        ("su", r"pm disable-user", lambda c: "Package new state: disabled-user\n"),
         ("su", r"pm install", install),
         ("su", r"test -e .*run\.jsonl", lambda c: "y\n" if st["leftover"] else "n\n"),
         ("su", r"test -s .*anubee\.pid", lambda c: "y\n" if st["pidfile"] else "n\n"),

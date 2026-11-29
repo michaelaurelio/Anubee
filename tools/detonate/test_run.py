@@ -15,6 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "testdata"))
 import signal  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
 from anubee_host import phonestate, run  # noqa: E402
 from anubee_host.adb import AdbTimeout  # noqa: E402
 from anubee_host.adb import sh_quote  # noqa: E402
@@ -594,6 +596,138 @@ def test_sigterm_in_body_is_a_clean_interrupt():
         rd, err, _ = w.go(clock=Clock(on_sleep))
         check(isinstance(err, run.DetonateFailed) and err.code == 130, f"SIGTERM handled like Ctrl-C: {err}")
         check(any("kill -INT" in c for c in w.cmds()) and w.phone.st["files"] == {}, "stopped and cleaned")
+
+
+def test_second_signal_cannot_escape_the_handler():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        res = []
+
+        def on_sleep(s):
+            if s == 15 and not res:
+                h = signal.getsignal(signal.SIGINT)
+                try:
+                    h(signal.SIGINT, None)
+                except KeyboardInterrupt:
+                    res.append("first raised")
+                try:
+                    h(signal.SIGTERM, None)
+                    res.append("second returned")
+                except KeyboardInterrupt:
+                    res.append("second raised")
+                raise KeyboardInterrupt
+        rd, err, _ = w.go(clock=Clock(on_sleep))
+        check(res == ["first raised", "second returned"], f"second signal swallowed: {res}")
+        check(isinstance(err, run.DetonateFailed) and err.code == 130, f"{err}")
+
+
+def _late_start(w, hold):
+    """The detached start's adb call is slow: it returns (and the tracer comes alive) only later."""
+    gate = threading.Event()
+
+    def slow(cmd):
+        gate.wait(hold)
+        w.phone.st["started"] = True
+        w.phone.st["alive"] = True
+        return ""
+    _override(w, "su", r"setsid", slow)
+    return gate
+
+
+def test_finalize_joins_the_start_thread_before_stopping():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d, grep_miss=50, started=False)
+        _late_start(w, 0.4)
+        saved = run.START_JOIN
+        run.START_JOIN = 0.05
+        fired = []
+
+        def on_sleep(s):
+            if s == 1 and not fired:
+                fired.append(1)
+                raise KeyboardInterrupt
+        try:
+            rd, err, _ = w.go(clock=Clock(on_sleep))
+        finally:
+            run.START_JOIN = saved
+        time.sleep(0.7)                  # a start that was never joined would land about now
+        check(isinstance(err, run.DetonateFailed) and err.code == 130, f"{err}")
+        check(w.phone.st["alive"] is False, "the late tracer was stopped, not left running")
+
+
+def test_late_tracer_after_rm_is_stopped_and_exits_5():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d, grep_miss=50, started=False)
+        gate = _late_start(w, 5)
+        orig = next(r for m, rx, r in w.phone.script if m == "su" and rx == r"rm -rf")
+
+        def rm(cmd):
+            r = orig(cmd)
+            gate.set()
+            time.sleep(0.3)             # the late start lands right after the delete
+            return r
+        _override(w, "su", r"rm -rf", rm)
+        saved = (run.START_JOIN, run.JOIN_TIMEOUT)
+        run.START_JOIN, run.JOIN_TIMEOUT = 0.05, 0.05
+        fired = []
+
+        def on_sleep(s):
+            if s == 1 and not fired:
+                fired.append(1)
+                raise KeyboardInterrupt
+        try:
+            rd, err, _ = w.go(clock=Clock(on_sleep))
+        finally:
+            run.START_JOIN, run.JOIN_TIMEOUT = saved
+        check(isinstance(err, run.DetonateFailed) and err.code == 5, f"late tracer -> 5: {err}")
+        check("late-tracer" in (err.run_dir / "meta.txt").read_text(), "meta warn=late-tracer")
+        check(w.phone.st["alive"] is False, "late tracer SIGINTed")
+
+
+def test_start_thread_error_is_recorded_not_a_traceback():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+
+        def hang(c):
+            raise AdbTimeout("adb shell timed out")
+        _override(w, "su", r"setsid", hang)
+        hooked = []
+        old_hook = threading.excepthook
+        threading.excepthook = lambda a: hooked.append(a)
+        try:
+            rd, err, _ = w.go()
+        finally:
+            threading.excepthook = old_hook
+        check(hooked == [], f"no unhandled thread exception: {hooked}")
+        rdir = rd or (err.run_dir if isinstance(err, run.DetonateFailed) else None)
+        meta = (rdir / "meta.txt").read_text() if rdir else ""
+        check("warn=" in meta and "start" in meta and "timed out" in meta, f"recorded in meta: {meta}")
+
+
+def test_cleanup_falls_back_to_aapt_package_when_snapshots_fail():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        orig = next(r for m, rx, r in w.phone.script if m == "shell" and rx == r"pm list packages -3")
+        n = []
+
+        def flaky(cmd):
+            n.append(1)
+            if len(n) >= 3:                   # after the up-front is_clean and the before snapshot
+                raise AdbTimeout("adb shell timed out")
+            return orig(cmd)
+        _override(w, "shell", r"pm list packages -3", flaky)
+        rd, err, _ = w.go()
+        check(any(f"pm uninstall '{PKG}'" in c for c in w.cmds()), f"sample uninstalled from prep.pkg: {err}")
+        check(isinstance(err, run.DetonateFailed) and err.code in (5, 7), f"{err}")
+
+
+def test_failed_quarantine_is_flagged_and_still_exit_6():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d, tar_rc=1)
+        _override(w, "su", r"pm disable-user", "Exception\n")
+        rd, err, _ = w.go()
+        meta = (err.run_dir / "meta.txt").read_text()
+        check(isinstance(err, run.DetonateFailed) and err.code == 6 and "quarantine-failed" in meta, f"{err} {meta}")
 
 
 def main():

@@ -3,6 +3,7 @@ Every phone action goes through Adb; every host action through an injectable sea
 (clock, tool runner, page opener, preflight). The sample is never run on the computer."""
 import importlib.util
 import io
+import json
 import os
 import platform
 import re
@@ -202,8 +203,14 @@ def remove_work_dir(adb, cfg, warnings, tracer_launched=True) -> bool:
         warnings.append("phone not reachable: work dir not removed")
         return False
     _step(lambda: adb.su(f"rm -rf {sh_quote(cfg.dev_dir)}"))
-    if tracer_launched and adb.su("pidof anubee || echo none").strip() != "none":
-        adb.su("kill -INT $(pidof anubee)")
+    if not tracer_launched:
+        return False
+    try:        # its own try: a failed re-check must not read as "no late tracer"
+        if adb.su("pidof anubee || echo none").strip() != "none":
+            adb.su("kill -INT $(pidof anubee)")
+            return True
+    except Exception as e:  # noqa: BLE001
+        warnings.append(f"could not re-check for a late tracer ({type(e).__name__}): treating the phone as not clean")
         return True
     return False
 
@@ -275,7 +282,17 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
         meta.set("sha256", prep.sha256)
         meta.set("started", clock.now().isoformat(timespec="seconds"))
         meta.set("device", adb.shell("getprop ro.product.model").strip())
-        meta.set("android", adb.shell("getprop ro.build.version.release").strip())
+        release = adb.shell("getprop ro.build.version.release").strip()
+        meta.set("android", release)
+        try:
+            base_android = str(json.loads(profiles.BASE_PROFILE.read_text()).get("android", "")).strip()
+        except (OSError, ValueError, AttributeError):
+            base_android = ""
+        android_warn = None
+        if base_android and release != base_android:
+            android_warn = (f"the phone runs Android {release or 'unknown'} but the base noise profile is for "
+                            f"Android {base_android}: the run view may show the system's own calls as findings")
+            print(f"[detonate] warning: {android_warn}", file=sys.stderr)
         if prep.resigned:
             meta.set("resigned", "yes")
         (run_dir / "badging.txt").write_text(prep.badging)
@@ -288,6 +305,9 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
         st = {"pkg": None, "attempted": False, "tracer_launched": False, "started": False, "stuck": False,
               "phase": "install", "signalled": None, "aborted": [], "thread": None, "start_error": None,
               "late": False, "warns": []}
+        if android_warn:
+            st["warns"].append(android_warn)
+            meta.set("warn", "; ".join(st["warns"]))
         marks_path = f"{dev}/run.jsonl.marks"
 
         def mark(label):
@@ -367,7 +387,8 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
             elif len(added) == 1:
                 st["pkg"] = added[0]
                 if prep.pkg:
-                    meta.set("warn", f"aapt said {prep.pkg} but {added[0]} was installed; using the installed one")
+                    st["warns"].append(f"aapt said {prep.pkg} but {added[0]} was installed; using the installed one")
+                    meta.set("warn", "; ".join(st["warns"]))
             else:
                 raise RuntimeError(f"cannot tell which package was installed ({len(added)} new)")
             pkg = st["pkg"]

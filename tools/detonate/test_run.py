@@ -685,6 +685,41 @@ def test_late_tracer_after_rm_is_stopped_and_exits_5():
         check(w.phone.st["alive"] is False, "late tracer SIGINTed")
 
 
+def test_failed_late_tracer_recheck_exits_5():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        orig = next(r for m, rx, r in w.phone.script if m == "su" and rx == r"rm -rf")
+        gone = []
+
+        def rm(cmd):
+            gone.append(1)
+            return orig(cmd)
+
+        def pidof(cmd):
+            if gone:
+                raise AdbTimeout("adb shell timed out")
+            return "none\n"
+        _override(w, "su", r"pidof anubee", pidof)
+        _override(w, "su", r"rm -rf", rm)
+        rd, err, stderr = w.go()
+        check(isinstance(err, run.DetonateFailed) and err.code == 5, f"unverifiable late-tracer re-check -> 5: {err}")
+        check("late-tracer" in (err.run_dir / "meta.txt").read_text(), "meta warn=late-tracer")
+
+
+def test_android_release_mismatch_is_warned():
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        _override(w, "shell", r"getprop ro\.build\.version\.release", "14\n")
+        rd, err, stderr = w.go()
+        meta = (rd / "meta.txt").read_text()
+        check(err is None and "warn=" in meta and "Android 14" in meta and "Android 16" in meta, f"meta warn: {meta}")
+        check("Android 14" in stderr, f"stderr line: {stderr!r}")
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        rd, err, stderr = w.go()
+        check("warn=" not in (rd / "meta.txt").read_text() and "base noise profile" not in stderr, "matching release: no warning")
+
+
 def test_start_thread_error_is_recorded_not_a_traceback():
     with tempfile.TemporaryDirectory() as d:
         w = World(d)

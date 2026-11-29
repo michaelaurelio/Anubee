@@ -526,6 +526,82 @@ def test_break_lock_only_if_pid_unchanged():
         e2.close()
 
 
+def _probe_calls(e):
+    return [l for l in e.logtext().splitlines() if l.split(" ", 1)[0] in ("ping", "ping6", "nc")]
+
+
+def _jail_snapshot(e):
+    return [e.rules(b, t, c) for b, t, c in (("iptables", "filter", "OUTPUT"), ("ip6tables", "filter", "OUTPUT"),
+                                             ("iptables", "nat", "OUTPUT"))]
+
+
+def test_probe_refuses_without_jail():
+    e = Env()
+    r = e.net("probe")
+    check(r.returncode == 1 and not _probe_calls(e), f"probe with no jail: rc 1, nothing sent ({r.returncode})")
+    e.close()
+
+
+def test_probe_no_uplink_sends_through_a_root_hole_then_closes_it():
+    e = Env()
+    e.net("on")
+    before = _jail_snapshot(e)
+    r = e.net("probe")
+    calls = _probe_calls(e)
+    check(r.returncode == 0 and "probe: no uplink" in r.stdout, f"unreachable -> rc 0 ({r.returncode} {r.stdout!r})")
+    for want in ("ping ", "ping6 ", "nc -4 ", "nc -6 "):
+        check(any(c.startswith(want) for c in calls), f"probe runs {want.strip()}: {calls}")
+    check(calls and all("[holes=0]" not in c for c in calls), f"every probe goes out with the root hole open: {calls}")
+    check(_jail_snapshot(e) == before, f"holes removed, jail exactly as before: {_jail_snapshot(e)}")
+    check(e.net("check").returncode == 0, "jail check passes after the probe")
+    holes = [l for l in e.logtext().splitlines() if "-I OUTPUT 1 -m owner --uid-owner 0" in l]
+    check(holes and all(" -d 1.1.1.1 " in l or " -d 2606:4700:4700::1111 " in l for l in holes),
+          f"holes are root-only to the two probe addresses: {holes}")
+    e.close()
+
+
+def test_probe_reachable_is_reported_and_closed():
+    for reach in ("ping4", "nc4", "ping6", "nc6"):
+        e = Env()
+        e.net("on")
+        before = _jail_snapshot(e)
+        r = e.net("probe", SHIM_REACH=reach)
+        check(r.returncode == 3 and "reachable" in r.stdout, f"{reach} answers -> rc 3 ({r.returncode} {r.stdout!r})")
+        check(_jail_snapshot(e) == before, f"{reach}: holes removed")
+        e.close()
+
+
+def test_probe_hole_failure_is_an_error_not_a_pass():
+    e = Env()
+    e.net("on")
+    before = _jail_snapshot(e)
+    r = e.net("probe", SHIM_FAIL_MATCH="-p tcp --dport 443 -j ACCEPT")
+    check(r.returncode == 1 and "no uplink" not in r.stdout and not _probe_calls(e),
+          f"hole failure: rc 1, nothing sent ({r.returncode} {r.stdout!r})")
+    check(_jail_snapshot(e) == before, "partial holes removed")
+    e.close()
+
+
+def test_probe_waits_for_the_lock():
+    e = Env()
+    e.net("on")
+    hold_lock(e, os.getpid())
+    r = e.net("probe", LAB_LOCK_WAIT="0")
+    check(r.returncode == 1 and not _probe_calls(e), "probe never runs while another holder has the lock")
+    e.close()
+
+
+def test_no_function_shadows_an_mksh_alias():
+    # Android's sh is mksh, which predefines these aliases; an alias wins over a function of the same
+    # name, so a helper called `r` runs `fc -e -` on the phone (dash and busybox never show this)
+    import re
+    aliases = {"autoload", "functions", "hash", "history", "integer", "local", "login", "nameref", "nohup",
+               "r", "source", "stop", "suspend", "type"}
+    for script in (NET, BOOT):
+        names = set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(\)", open(script).read(), re.M))
+        check(not names & aliases, f"{os.path.basename(script)} defines no mksh alias name: {sorted(names & aliases)}")
+
+
 def test_sh_syntax():
     for script in (NET, BOOT):
         check(subprocess.run(["sh", "-n", script]).returncode == 0, f"sh -n {os.path.basename(script)}")

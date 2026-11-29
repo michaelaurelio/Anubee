@@ -1,0 +1,10 @@
+#!/bin/sh
+# Test shim for ping/ping6/nc: logs argv plus whether a root probe hole is open at call time,
+# then succeeds only if its name+family is listed in $SHIM_REACH (e.g. "ping nc6").
+bin=$(basename "$0")
+fam=4; [ "$bin" = ping6 ] && fam=6; case " $* " in *" -6 "*) fam=6 ;; esac
+holes=$(cat "$SHIM_STATE"/iptables.filter.OUTPUT "$SHIM_STATE"/ip6tables.filter.OUTPUT 2>/dev/null | grep -c "uid-owner 0")
+[ -n "$SHIM_LOG" ] && echo "$bin $* [holes=$holes]" >> "$SHIM_LOG"
+name=$bin; [ "$bin" = ping6 ] && name=ping
+case " $SHIM_REACH " in *" $name$fam "*) exit 0 ;; esac
+exit 1

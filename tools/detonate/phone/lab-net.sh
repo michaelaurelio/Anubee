@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Malware-lab network jail for the phone (run as root). Usage: lab-net.sh on|off|status|check|reapply
+# Malware-lab network jail for the phone (run as root). Usage: lab-net.sh on|off|status|check|reapply|probe
 # Installed at /data/adb/anubee-lab/; the boot script lab-net-boot.sh keeps it applied.
 # on:  every DNS/TCP packet leaving on Wi-Fi is redirected to the laptop's fake internet
 #      (fakenet.py on $LAB); anything else leaving on ANY interface except loopback is
@@ -114,8 +114,8 @@ expected_S() {
 chain_ok() { [ "$(expected_S "$2" | norm)" = "$($1 -S "$2" 2>/dev/null | norm)" ]; }
 
 # --- building blocks ---------------------------------------------------------------
-# run a rule command; on failure say so and make the caller stop
-r() { "$@" || { echo "lab-net: FAILED: $*" >&2; return 1; }; }
+# run a rule command; on failure say so and make the caller stop (not named r: that is an alias in mksh, Android's sh)
+run_rule() { "$@" || { echo "lab-net: FAILED: $*" >&2; return 1; }; }
 
 # fill_chain <bin> <table> <chain>: (re)build the chain from rules_for.
 # The filter chain is never empty while it is being rebuilt: a DROP guard sits first and
@@ -125,23 +125,23 @@ fill_chain() {
     [ "$tbl" = filter ] && t= || t="-t $tbl"
     $bin $t -N $ch 2>/dev/null
     if [ "$tbl" = filter ]; then
-        r $bin -I $ch 1 -j DROP || return 1
+        run_rule $bin -I $ch 1 -j DROP || return 1
         n=$($bin -S $ch | grep -c "^-A $ch ")
         while [ "$n" -gt 1 ]; do
-            r $bin -D $ch 2 || return 1
+            run_rule $bin -D $ch 2 || return 1
             n=$((n - 1))
         done
     else
-        r $bin $t -F $ch || return 1
+        run_rule $bin $t -F $ch || return 1
     fi
     rules=$(rules_for $ch)
     while IFS= read -r rule; do
         [ -n "$rule" ] || continue
-        r $bin $t -A $ch $rule || return 1
+        run_rule $bin $t -A $ch $rule || return 1
     done <<RULES
 $rules
 RULES
-    [ "$tbl" = filter ] && { r $bin -D $ch 1 || return 1; }
+    [ "$tbl" = filter ] && { run_rule $bin -D $ch 1 || return 1; }
     return 0
 }
 
@@ -152,10 +152,10 @@ jump() {
     [ "$tbl" = filter ] && t= || t="-t $tbl"
     m="$*"
     line="-A $parent${m:+ $m} -j $ch"
-    r $bin $t -I $parent 1 "$@" -j $ch || return 1
+    run_rule $bin $t -I $parent 1 "$@" -j $ch || return 1
     while [ "$($bin $t -S $parent | grep -cxF -- "$line")" -gt 1 ]; do
         idx=$($bin $t -S $parent | grep -nxF -- "$line" | tail -n 1 | cut -d: -f1)
-        r $bin $t -D $parent $((idx - 1)) || return 1
+        run_rule $bin $t -D $parent $((idx - 1)) || return 1
     done
     return 0
 }
@@ -218,6 +218,43 @@ check() {
     chain_ok "$IPT6" ANUBEE_LAB_FWD
 }
 
+# probe: prove the Wi-Fi itself leads nowhere (the second layer), by sending through the jail.
+# Opens root-only holes to two public addresses (ICMP + TCP 443, v4 and v6; the nat hole keeps
+# the probe from being redirected to fakenet), tries them, and closes the holes again.
+# Exit 0: nothing answered. 3: something answered (the Wi-Fi has internet). 1: could not tell.
+# Only uid 0 can use the holes, and they exist for a few seconds, under the lock.
+PROBE4=1.1.1.1
+PROBE6=2606:4700:4700::1111
+H4="-m owner --uid-owner 0 -d $PROBE4"
+H6="-m owner --uid-owner 0 -d $PROBE6"
+holes_close() {
+    $IPT4 -D OUTPUT $H4 -p icmp -j ACCEPT 2>/dev/null
+    $IPT4 -D OUTPUT $H4 -p tcp --dport 443 -j ACCEPT 2>/dev/null
+    $IPT4 -t nat -D OUTPUT $H4 -p tcp --dport 443 -j ACCEPT 2>/dev/null
+    $IPT6 -D OUTPUT $H6 -p icmpv6 -j ACCEPT 2>/dev/null
+    $IPT6 -D OUTPUT $H6 -p tcp --dport 443 -j ACCEPT 2>/dev/null
+    return 0
+}
+probe() {
+    check || { echo "lab-net: probe: the jail is not on" >&2; return 1; }
+    trap 'holes_close; unlock' EXIT
+    { run_rule $IPT4 -I OUTPUT 1 $H4 -p icmp -j ACCEPT &&
+      run_rule $IPT4 -I OUTPUT 1 $H4 -p tcp --dport 443 -j ACCEPT &&
+      run_rule $IPT4 -t nat -I OUTPUT 1 $H4 -p tcp --dport 443 -j ACCEPT &&
+      run_rule $IPT6 -I OUTPUT 1 $H6 -p icmpv6 -j ACCEPT &&
+      run_rule $IPT6 -I OUTPUT 1 $H6 -p tcp --dport 443 -j ACCEPT; } || {
+        holes_close; echo "lab-net: probe: could not open the probe holes" >&2; return 1; }
+    rc=0
+    ping -c 2 -W 3 $PROBE4 >/dev/null 2>&1 && { echo "probe: $PROBE4 ping reachable"; rc=3; }
+    nc -4 -n -z -w 3 $PROBE4 443 </dev/null >/dev/null 2>&1 && { echo "probe: $PROBE4 tcp/443 reachable"; rc=3; }
+    ping6 -c 2 -W 3 $PROBE6 >/dev/null 2>&1 && { echo "probe: $PROBE6 ping reachable"; rc=3; }
+    nc -6 -n -z -w 3 $PROBE6 443 </dev/null >/dev/null 2>&1 && { echo "probe: $PROBE6 tcp/443 reachable"; rc=3; }
+    holes_close
+    check || { echo "lab-net: probe: the jail did not come back exactly" >&2; return 1; }
+    [ $rc = 0 ] && echo "probe: no uplink"
+    return $rc
+}
+
 status() {
     $IPT4 -t nat -S OUTPUT | grep ANUBEE; $IPT4 -S OUTPUT | grep ANUBEE; $IPT6 -S OUTPUT | grep ANUBEE
     $IPT4 -S FORWARD | grep ANUBEE; $IPT6 -S FORWARD | grep ANUBEE
@@ -229,6 +266,8 @@ case "$1" in
         on || { echo "lab-net: on FAILED, jail not fully applied" >&2; exit 1; }
         status ;;
     check) check ;;
+    probe) lock || exit 1
+           probe; exit $? ;;
     reapply) # watchdog entry: under the lock, re-check the off flag, then fix a broken jail
          lock || exit 1
          [ -e $OFF_FLAG ] && exit 0

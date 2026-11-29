@@ -51,33 +51,38 @@ _DENY = re.compile(r"(?<![a-z0-9])(vendor|odm|oem|product|system_ext)(?![a-z0-9]
 # A device-specific value embedded in a key: serial, MAC, IPv4, long hex, placeholders.
 _EMBEDDED = re.compile(r"[0-9a-fA-F]{12,}|(?:[0-9a-fA-F]{2}:){3,}[0-9a-fA-F]{2}|\d+\.\d+\.\d+\.\d+|serial|fingerprint|<")
 _FILE_ROOTS = ("/system/", "/apex/", "/dev/", "/proc/")
-_BINDER_ROOTS = ("android.", "com.android.internal.")
-_PROP_ROOTS = ("ro.", "persist.sys.", "sys.")
-# AOSP ro.<ns>. namespaces. ro.product. is a generic-field allowlist (below).
-_RO_NS = ("build.", "hardware", "boot.", "config.", "debuggable", "secure", "zygote", "crypto.", "treble.",
-          "kernel.", "dalvik.", "opengles.", "vndk.", "sf.", "apex.", "actionable_compatible")
-_RO_PRODUCT = ("ro.product.cpu.", "ro.product.first_api_level", "ro.product.locale")
-_PROP_DENY = re.compile(r"serialno|imei|meid|macaddr|wifi\.|bt\.|bluetooth\.|carrier|operator|sim\.", re.I)
-_TOYBOX = frozenset("""basename cat chmod cmp cp cut date dd df dirname du echo env false find getprop grep head
-hostname id ln log ls md5sum mkdir mv pidof ps readlink rm sed setprop sh sha1sum sha256sum sleep sort stat tail
-test touch tr true uname uniq uptime wc whoami xargs toybox toolbox""".split())
-
-
-# Binder keys that carry no authority or argument to tell benign from hostile, yet
-# are how spyware reads SMS and contacts or loads payloads: never base noise.
-_BINDER_NEVER = ("android.content.IContentProvider.", "android.content.IBulkCursor.")
-_BINDER_NEVER_KEYS = frozenset(("android.app.IActivityManager.getContentProvider",
-                                "android.content.pm.IPackageManager.notifyDexLoad"))
+# Binder: an allowlist of interface namespaces. Anything else, and any key a
+# denial below names, stays visible. Unresolved "#<code>" methods are kept only
+# where they are plain graphics/display plumbing.
+_BINDER_ALLOW = ("android.app.", "android.content.pm.", "android.view.", "android.gui.", "android.ui.",
+                 "android.graphicsenv.", "android.hardware.graphics.", "android.hardware.display.IDisplayManager.",
+                 "com.android.internal.view.", "com.android.internal.app.", "android.os.IUserManager.")
+_BINDER_CODE_OK = ("android.gui.", "android.ui.", "android.graphicsenv.", "android.hardware.graphics.",
+                   "android.hardware.display.IDisplayManager.")
+# Calls that carry no authority or argument to tell benign from hostile, yet are how
+# spyware reads SMS and contacts, draws overlays, probes packages or loads payloads.
+_BINDER_NEVER = ("android.content.IContentProvider.", "android.content.IBulkCursor.", "android.net.IConnectivityManager.",
+                 "android.os.INetworkManagementService.", "com.android.internal.telephony.", "android.telephony.")
+_BINDER_NEVER_KEYS = frozenset(
+    ["android.app.IActivityManager.getContentProvider", "android.content.pm.IPackageManager.notifyDexLoad",
+     "android.view.IWindowSession.addToDisplayAsUser", "android.view.accessibility.IAccessibilityManager.addClient",
+     "android.os.IServiceManager.getService2", "android.os.IServiceManager.checkService2",
+     "android.app.IActivityManager.checkPermissionForDevice"]
+    + ["android.content.pm.IPackageManager." + m for m in
+       ("getPackageInfo", "getApplicationInfo", "getServiceInfo", "getProviderInfo", "getPackagesForUid")])
+_BINDER_CODE = re.compile(r"\.#\d+$")
+# Props: exact generic names or explicit sub-namespaces only.
+_PROP_EXACT = frozenset(("persist.sys.timezone", "persist.sys.locale", "sys.boot_completed",
+                         "ro.product.first_api_level", "ro.product.locale"))
+_PROP_PREFIX = ("ro.build.version.", "ro.product.cpu.")
+# Exec: read-only toybox commands. No shells, no wrappers, no mutators.
+_TOYBOX = frozenset("""basename cat cmp cut date df dirname du echo false getprop grep head hostname ls md5sum
+pidof ps readlink sha1sum sha256sum sleep sort stat tail test tr true uname uniq uptime wc whoami""".split())
+_EXEC_PRIVATE = re.compile(r"/data\b|/sdcard\b|/storage\b")
 
 
 def _framework_prop(key):
-    if not key.startswith(_PROP_ROOTS) or _PROP_DENY.search(key):
-        return False
-    if key.startswith("ro."):
-        if key.startswith("ro.product."):
-            return key.startswith(_RO_PRODUCT)
-        return key[3:].startswith(_RO_NS)
-    return True
+    return key in _PROP_EXACT or key.startswith(_PROP_PREFIX)
 
 
 def framework_key(section, key):
@@ -85,18 +90,20 @@ def framework_key(section, key):
     vendor, app or device specific, never-hide, or of an unknown section is False."""
     if not isinstance(key, str) or not key:
         return False
-    probe = key[:3] + "pd." + key[11:] if section == "prop" and key.startswith(_RO_PRODUCT) else key
+    probe = key.replace("ro.product.", "ro.p.", 1) if section == "prop" and _framework_prop(key) else key
     if _DENY.search(probe) or _EMBEDDED.search(key):
         return False
     if mod_findings.never_hidden(section, key):
         return False
     if section == "binder":
-        return key.startswith(_BINDER_ROOTS) and not key.startswith(_BINDER_NEVER) and key not in _BINDER_NEVER_KEYS
+        if not key.startswith(_BINDER_ALLOW) or key.startswith(_BINDER_NEVER) or key in _BINDER_NEVER_KEYS:
+            return False
+        return key.startswith(_BINDER_CODE_OK) or not _BINDER_CODE.search(key)
     if section == "file":
         return key.startswith(_FILE_ROOTS)
     if section == "exec":
         words = key.split()
-        return bool(words) and os.path.basename(words[0]) in _TOYBOX
+        return bool(words) and os.path.basename(words[0]) in _TOYBOX and not _EXEC_PRIVATE.search(key)
     if section == "prop":
         return _framework_prop(key)
     return False  # net, perm, proc, a11y, dexload and anything unknown stay out

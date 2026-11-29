@@ -103,6 +103,22 @@ def user0_unlocked(dumpsys_user: str) -> bool:
     return False
 
 
+def parse_uplink(ps_output: str):
+    """The hotspot profile's connectivity levels: True (all None/LocalAccess), False (a level that reaches
+    the internet), None (anything else, including no output or an extra line)."""
+    lines = [l.strip() for l in ps_output.splitlines() if l.strip()]
+    levels = []
+    for l in lines:
+        m = re.fullmatch(r"uplink: (\w+)", l)
+        if not m:
+            return None
+        levels.append(m.group(1))
+    if not levels or any(v not in ("None", "LocalAccess", "InternetAccess", "ConstrainedInternetAccess")
+                         for v in levels):
+        return None
+    return all(v in ("None", "LocalAccess") for v in levels)
+
+
 def setting_on(value: str) -> bool:
     """Fail closed: only '0' or 'null' (Android's unset) is off; empty is on."""
     return value.strip() not in ("0", "null")
@@ -187,6 +203,14 @@ class WindowsHost(RouterHost):
             f"if (Get-NetTCPConnection -LocalAddress {ip} -LocalPort {FAKENET_PORT} -State Listen "
             f"-ErrorAction SilentlyContinue) {{'up'}}")
 
+    def uplink_free(self):
+        """True only when every connection profile the hotspot may share from (hotspot.ps1 picks the one named
+        "Ethernet") reports None or LocalAccess. False: it reports internet access. None: unclear."""
+        ps1 = self._win(Path(__file__).with_name("hotspot.ps1"))
+        r = self.runner(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, "uplink"],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return parse_uplink(r.stdout.decode("utf-8", "replace"))
+
     def start_fakenet(self):
         if not self.cfg.python_win:
             raise ValueError("python_win is not configured")
@@ -199,13 +223,34 @@ class WindowsHost(RouterHost):
         _sleep(3)
 
 
+def no_uplink(cfg: LabConfig, host) -> Check:
+    """Fatal unless the Wi-Fi the phone joins is proven to have no way out: Windows mode asks the shared
+    connection profile; router mode needs the typed attestation stored by setup."""
+    if cfg.hotspot_mode == "router":
+        if cfg.router_attested:
+            return Check("no uplink", True, f"router attested to have no WAN cable ({cfg.router_attested_at or 'undated'})")
+        return Check("no uplink", False, "router mode needs the no-WAN attestation: run anubee detonate setup")
+    free = host.uplink_free()
+    if free is True:
+        return Check("no uplink", True, "the hotspot's source connection has no internet access")
+    if free is False:
+        return Check("no uplink", False, "the hotspot's source connection reaches the internet: unplug it")
+    return Check("no uplink", False, "could not tell whether the hotspot's source connection reaches the internet")
+
+
 # ---- the checks -----------------------------------------------------------
 
-def _guard(name, fn, fatal=True):
+def _guard(name, fn, fatal=True, show=False):
+    """A check that raised is a failed check, never a crash. The message is shown only for the ValueError and
+    RuntimeError the lab-host code raises on purpose (show=True: hotspot, fakenet, uplink); adb and credential
+    paths keep the exception type only, since their messages could carry a secret."""
     try:
         return fn()
-    except Exception as e:   # host/adb misbehaviour is a failed check, never a crash
-        return Check(name, False, f"error: {type(e).__name__}", fatal)
+    except Exception as e:
+        detail = f"error: {type(e).__name__}"
+        if show and isinstance(e, (ValueError, RuntimeError)):
+            detail += ": " + " ".join(str(e).split())[:200]
+        return Check(name, False, detail, fatal)
 
 
 def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
@@ -260,6 +305,8 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
         return Check("usb tethering", not bad, f"sys.usb.config={v!r}" + (" (tethering or unreadable)" if bad else ""))
     add(_guard("usb tethering", usb))
 
+    add(_guard("no uplink", lambda: no_uplink(cfg, host), show=True))
+
     def hotspot():
         if cfg.hotspot_mode == "router":
             return Check("hotspot", True, "router mode: not managed here", fatal=False, skip=True)
@@ -268,7 +315,7 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
         host.start_hotspot()
         up = host.hotspot_up()
         return Check("hotspot", up, "started" if up else f"not up on {cfg.lab_ip} after start")
-    add(_guard("hotspot", hotspot))
+    add(_guard("hotspot", hotspot, show=True))
 
     def fakenet():
         if host.fakenet_up():
@@ -276,7 +323,7 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
         host.start_fakenet()
         up = host.fakenet_up()
         return Check("fakenet", up, "started" if up else "did not start")
-    add(_guard("fakenet", fakenet))
+    add(_guard("fakenet", fakenet, show=True))
 
     def wifi():
         if not cfg.ssid:

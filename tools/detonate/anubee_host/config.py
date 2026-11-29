@@ -29,6 +29,8 @@ class LabConfig:
     keystore: str = _home("/lab.keystore")
     fakenet_log: str = _home("/fakenet.jsonl")
     python_win: str = ""
+    router_attested: bool = False   # typed attestation at setup: the router has no WAN/internet cable
+    router_attested_at: str = ""
 
 
 def load(path=DEFAULT_PATH):
@@ -44,8 +46,9 @@ def load(path=DEFAULT_PATH):
     if unknown:
         raise ValueError(f"{p}: unknown key(s): {', '.join(unknown)}")
     for f in fields(LabConfig):
-        if f.name in data and not isinstance(data[f.name], str):
-            raise ValueError(f"{p}: key {f.name!r} must be a string")
+        want = bool if f.type is bool else str
+        if f.name in data and not isinstance(data[f.name], want):
+            raise ValueError(f"{p}: key {f.name!r} must be a {'boolean' if want is bool else 'string'}")
     for k in _PATH_FIELDS:
         if isinstance(data.get(k), str):
             data[k] = os.path.expanduser(data[k])

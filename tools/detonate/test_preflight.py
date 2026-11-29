@@ -35,13 +35,16 @@ def cap(name):
 
 
 class FakeHost:
-    def __init__(self, hotspot=True, fakenet=True, marker_seen=True, mode="windows"):
-        self.hotspot, self.fakenet, self.marker_seen = hotspot, fakenet, marker_seen
+    def __init__(self, hotspot=True, fakenet=True, marker_seen=True, mode="windows", uplink=True):
+        self.hotspot, self.fakenet, self.marker_seen, self.uplink = hotspot, fakenet, marker_seen, uplink
         self.started = []
         self.markers = []
 
     def hotspot_up(self):
         return self.hotspot
+
+    def uplink_free(self):
+        return self.uplink
 
     def start_hotspot(self):
         self.started.append("hotspot")
@@ -240,7 +243,7 @@ def test_hotspot_modes():
     rc, out, _ = run(adb_with(), host)
     check(rc != 0 and "[FAIL] hotspot" in out, "hotspot still down after start is fatal")
     host = FakeHost(hotspot=False)
-    rc, out, _ = run(adb_with(), host, cfg(hotspot_mode="router"))
+    rc, out, _ = run(adb_with(), host, cfg(hotspot_mode="router", router_attested=True))
     check(rc == 0 and "[skip] hotspot" in out and host.started == [], f"router: skipped, non-fatal:\n{out}")
     host = FakeHost(fakenet=False)
     rc, out, _ = run(adb_with(), host)
@@ -366,6 +369,71 @@ def test_windows_host_commands():
     check(h.fakenet_contains("x.example") is False, "missing log -> marker not found")
 
 
+def test_parse_uplink():
+    p = preflight.parse_uplink
+    check(p("uplink: None\r\n") is True and p("uplink: LocalAccess\n") is True, "None and LocalAccess are free")
+    check(p("uplink: InternetAccess\n") is False and p("uplink: ConstrainedInternetAccess\n") is False, "internet levels are not")
+    check(p("uplink: LocalAccess\nuplink: InternetAccess\n") is False, "any internet profile loses")
+    for bad in ("", "uplink: noprofile\n", "garbage", "uplink: LocalAccess\nWARNING: x\n", "uplink: Weird\n",
+                "Uplink: None\n"):
+        check(p(bad) is None, f"unclear output {bad!r} is None")
+
+
+def test_no_uplink_check_windows():
+    for up, want in ((True, True), (False, False), (None, False)):
+        rc, out, _ = run(adb_with(), FakeHost(uplink=up))
+        line = [l for l in out.splitlines() if "no uplink" in l and l.startswith("[")]
+        check((rc == 0) == want and line and line[0].startswith("[ok]" if want else "[FAIL]"),
+              f"uplink={up}: rc={rc} {line}")
+    adb = adb_with()
+    run(adb, FakeHost(uplink=False))
+    check(not any("nc 93.184" in c for _, c in adb.calls), "no probe is sent while the uplink check fails")
+
+
+def test_no_uplink_router_attestation():
+    rc, out, _ = run(adb_with(), FakeHost(), cfg(hotspot_mode="router"))
+    check(rc != 0 and "[FAIL] no uplink" in out, f"router without attestation is refused:\n{out}")
+    rc, out, _ = run(adb_with(), FakeHost(uplink=None), cfg(hotspot_mode="router", router_attested=True,
+                                                            router_attested_at="2026-11-29T10:00:00"))
+    check(rc == 0 and "[ok] no uplink" in out and "2026-11-29T10:00:00" in out, f"attested router passes:\n{out}")
+
+
+def test_guard_shows_host_value_errors_only():
+    host = FakeHost(hotspot=False)
+
+    def bad_ip():
+        raise ValueError("python_win is not configured")
+    host.start_fakenet = bad_ip
+    host.fakenet = False
+    rc, out, _ = run(adb_with(), host)
+    check("[FAIL] fakenet" in out and "python_win is not configured" in out, f"host ValueError message shown:\n{out}")
+    adb = adb_with(sim=("shell", r"getprop gsm\.sim\.state", lambda c: (_ for _ in ()).throw(RuntimeError("hunter2-secret"))))
+    rc, out, _ = run(adb)
+    check("hunter2-secret" not in out and "[FAIL] sim: error: RuntimeError" in out,
+          f"adb-side error text never shown: {out}")
+
+
+def test_windows_host_uplink_free():
+    from anubee_host.preflight import WindowsHost
+    seen = []
+
+    class R:
+        def __init__(self, out="", rc=0):
+            self.stdout, self.returncode = out.encode(), rc
+    for text, want in (("uplink: InternetAccess\r\n", False), ("uplink: LocalAccess\r\n", True),
+                       ("garbage\r\n", None), ("", None)):
+        def runner(argv, **kw):
+            seen.append(argv)
+            return R(argv[-1] + "\n") if argv[0] == "wslpath" else R(text)
+        h = WindowsHost(cfg(), runner=runner)
+        check(h.uplink_free() is want, f"{text!r} -> {want}")
+    ps = [a for a in seen if a[0] == "powershell.exe"]
+    check(ps and ps[0][-1] == "uplink" and "-File" in ps[0] and ps[0][ps[0].index("-File") + 1].endswith("hotspot.ps1"),
+          f"runs hotspot.ps1 uplink: {ps[:1]}")
+    src = open(os.path.join(HERE, "anubee_host", "hotspot.ps1")).read()
+    check("GetNetworkConnectivityLevel" in src and "'Ethernet'" in src and "uplink" in src, "the ps1 reads the level of the Ethernet profile")
+
+
 def main():
     test_sim_parser()
     test_wifi_and_tethering_parsers()
@@ -387,6 +455,11 @@ def main():
     test_anubee_missing()
     test_stops_at_first_adb_failure()
     test_windows_host_commands()
+    test_parse_uplink()
+    test_no_uplink_check_windows()
+    test_no_uplink_router_attestation()
+    test_guard_shows_host_value_errors_only()
+    test_windows_host_uplink_free()
     print(f"test_preflight: {checks} checks, {failures} failures")
     return 1 if failures else 0
 

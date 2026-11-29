@@ -54,6 +54,23 @@ def test_roundtrip():
         check(config.load(p).runs_dir == os.path.expanduser("~/x"), "tilde expanded at load")
 
 
+def test_router_attestation_roundtrip_and_types():
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "lab.json")
+        check(config.LabConfig().router_attested is False, "not attested by default")
+        cfg = config.LabConfig(router_attested=True, router_attested_at="2026-11-29T10:00:00")
+        config.save(cfg, p)
+        check(config.load(p).router_attested is True and json.load(open(p))["router_attested"] is True, "stored as a JSON true")
+        for bad in ({"router_attested": "yes"}, {"router_attested_at": True}):
+            with open(p, "w") as f:
+                json.dump(bad, f)
+            try:
+                config.load(p)
+                check(False, f"{bad} accepted")
+            except ValueError:
+                check(True, "wrong type rejected")
+
+
 def test_unknown_keys_rejected():
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "lab.json")
@@ -151,6 +168,7 @@ def test_fsync_before_replace():
 def main():
     test_defaults_when_missing()
     test_roundtrip()
+    test_router_attestation_roundtrip_and_types()
     test_unknown_keys_rejected()
     test_secret_mode_0600_and_never_in_repr()
     test_existing_secrets_dir_hardening()

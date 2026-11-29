@@ -47,6 +47,9 @@ items lives in DOCUMENTATION.md and the referenced specs.
   `--returns`/CR3, decode, `-P` poll timing; CR2 issuer-only
   attribution, compat hook, pre-arm window, `syscalls.skel.h` regen; lib-filter
   maps-seed fix — confirm `libc.so`-filtered runtime/JNI `openat`s now appear).
+- `anubee detonate` known drawbacks (boot window, unverified on-device formats,
+  device-admin recovery untested on a real phone, never-hide gaps, batch / fetch /
+  victim play not built; see Minor section below).
 - AA9 — managed-chain per-stack 8 KB alloc churn (double frame symbolization fixed —
   see Resolved/Done; the alloc-churn half is deferred, see Minor detail for why).
 - `mod file-access` dirfd-relative opens unresolved — needs entry+kretprobe
@@ -292,6 +295,40 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
 ---
 
 ## Minor — cleanups, perf nits, cosmetic, verification
+
+### `anubee detonate`: known drawbacks — 2026-11-29
+
+- Boot window: the jail is applied by the `service.d` watchdog after boot, so a
+  sample with a boot receiver could act before the first tick. The no-uplink Wi-Fi
+  still covers that window. Applying it earlier (post-fs-data) needs on-device
+  verification because netd re-initialises iptables at start.
+- `lab-net-boot.sh` is boot-only: never re-run it by hand (setup starts it with
+  `LAB_NET_NO_RESET=1`; a plain run resets the lock).
+- On-device formats are unverified until the first live check: the `iptables -S`
+  spelling `lab-net.sh check` matches; `dumpsys tethering` and `sys.usb.config`
+  (preflight may false-refuse); the `adb exec-in`/`exec-out` argv; the detached
+  tracer start.
+- Preflight: an absent `mobile_data` key counts as off; the uplink-route check
+  sees only the default network (consider a `dumpsys connectivity` CELLULAR check).
+- Device-admin recovery: `dpm remove-active-admin` fails for admins that are not
+  test-only. `clean`'s root route edits `device_policies.xml` (ABX converted with
+  `abx2xml`/`xml2abx` when present, otherwise refused) and needs a reboot;
+  `system_server` may rewrite the file at shutdown. Untested on a real phone.
+- Wi-Fi join (setup only): the credential is briefly visible in argv inside the
+  phone-side `cmd wifi connect-network` call.
+- Never-hide: `which /system/xbin/su` (a path in the argument) is not matched;
+  `qemu.hw.mainkeys` / `qemu.sf.lcd_density` are always shown on real devices
+  (the classifier tags them as emulator props); the `ro.vbox` prefix has no
+  trailing dot.
+- Base profile: the `android.app.` allowlist is broad (`admin.*`, startActivity-style
+  keys) and guarded only by `min_apps` and review; deny-by-prefix for
+  `addToDisplay*` / `get*Info*` is pending.
+- Hotspot automation is Windows-host only; other hosts use a router with no WAN
+  cable.
+- Not built (1c): batch runs, MalwareBazaar fetch, victim play.
+- fakenet has no per-client cap (one shared 256 cap).
+- Command hints printed by preflight/run (`run anubee detonate setup`) name the
+  nested form; the commands are `anubee setup`, `anubee check`, `anubee clean`.
 
 ### Run view: upstream follow-ups from the Desktop Run tab — 2026-11-29
 
@@ -665,6 +702,15 @@ the tests encode the original phone's environment.
 
 Reverse-chronological. Identifiers preserved for traceability; full technical detail
 is in DOCUMENTATION.md and the referenced specs.
+
+### 2026-11-29
+
+- **`anubee detonate`** (`tools/detonate`): computer-side tool that installs one
+  sample on the rooted lab phone behind a no-uplink Wi-Fi and a phone-side jail,
+  traces it with `mod triage`, collects over a tar stream, restores the phone to a
+  verified baseline and writes the run view. `setup`, `check`, `report`, `clean`
+  (with admin recovery and `--discard`) and `relearn` ship with it; lab marks are
+  now written by the tool. Known drawbacks: see Minor.
 
 ### 2026-11-28
 

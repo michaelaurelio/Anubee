@@ -128,6 +128,45 @@ To read an `anubee mod` run as one page (what the sample did, in order, with the
 
 ---
 
+## Detonate a Sample Safely
+
+`tools/detonate/anubee` runs on your computer and drives a rooted lab phone over USB: it installs one sample, traces it with `anubee mod triage`, collects the evidence, puts the phone back to its clean state and opens a timeline page of what the sample did. The sample is never run on the computer.
+
+**You need**
+
+- Host tools on your computer: `adb`, `aapt`, `apksigner`, `zipalign`, `7z`, `python3` (3.10 or newer, standard library only). Setup tells you what is missing.
+- A rooted lab phone with nothing you care about on it, a built `build/anubee`, and USB debugging on. No SIM, mobile data off, Bluetooth off, no tethering.
+- A Wi-Fi network with **no uplink**: the Windows mobile hotspot (the tool starts it from WSL) with no shared internet connection, or your own router with the WAN cable unplugged (`hotspot_mode` `router`). The phone also carries a firewall jail that blocks every interface but loopback, so a sample talks only to a fake internet on your computer.
+
+**The flow**
+
+```sh
+tools/detonate/anubee setup                 # once: jail, Wi-Fi, clean-phone baseline (asks questions)
+tools/detonate/anubee check                 # before a session: is the lab isolated?
+tools/detonate/anubee detonate sample.apk   # or a 64-hex sha256 of ~/anubee-lab/samples/<sha256>.zip
+tools/detonate/anubee report RUN_DIR        # rebuild a run's page later
+tools/detonate/anubee clean                 # put the phone back to the baseline
+```
+
+`detonate` takes `--minutes N` (default 4), `--family NAME` (names the run folder) and `--no-grant` (skip the automatic permission grants). Each run lands in `~/anubee-lab/runs/<time>-<family>-<sha8>/` with `report.html` inside. After a first setup, `anubee relearn` traces a few preinstalled apps so the page can hide the noise every app on your phone makes.
+
+**Exit codes of `detonate`**
+
+| Code | Meaning |
+|---|---|
+| 0 | Done: collected, phone clean, report written |
+| 2 | Usage error, or the sample was refused |
+| 3 | Preflight failed: the lab is not isolated, nothing was touched |
+| 4 | Phone not clean or not ready before the run (nothing installed) |
+| 5 | The phone is **not clean** after cleanup: run `anubee clean` |
+| 6 | Collection failed: the run stays on the phone and the sample is disabled, not removed |
+| 7 | Run error (install or tracer start failed); stopped, collected and cleaned |
+| 130 | Interrupted; stopped, collected and cleaned |
+
+If several apply the order is 6, 5, 7, 130. Details, safety rules and known limits: DOCUMENTATION.md, "anubee detonate". A general walkthrough of reading a run: [`docs/malware-analysis.md`](docs/malware-analysis.md).
+
+---
+
 ## Run It Past a Tool Built to Catch It
 
 Rather than just claim Anubee is stealthy, we tested it against a tool built to catch exactly this kind of tracer.

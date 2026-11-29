@@ -2016,8 +2016,9 @@ missing) and exits:
   (and so every tracer record's `ts_ns`), so a mark lines up with tracer output
   with no conversion.
 - **Quiet.** Userspace only, no BPF object, nothing written into any target.
-- **Label convention** (used by the lab harness): `launch`, `grant-begin:<kind>`,
-  `grant-end:<kind>`, `stop`. The label is JSON-escaped and otherwise opaque.
+- **Label convention** (written by `anubee detonate`, see §8.5): `launch`,
+  `grant-begin:<kind>`, `grant-end:<kind>`, `stop`. The label is JSON-escaped and
+  otherwise opaque.
 - **Exit codes.** 0 written, 2 usage error (missing label/`--file`, or a label
   too long for one line), 1 open/write failure (message on stderr).
 
@@ -2265,6 +2266,259 @@ flowchart LR
   through and `package` embedded in the page.
 
 ---
+
+## 8.5 `anubee detonate` (host-side Python, `tools/detonate`)
+
+`tools/detonate/anubee` is a separate, computer-side entry point (Python 3.10+,
+standard library only). It is not the phone binary: it drives the phone over
+`adb`, runs one sample under `anubee mod triage`, brings the evidence back, puts
+the phone back to a clean baseline and writes the §8.1 run view. Any command it
+does not own (`anubee mod ...`, `anubee lib ...`) is forwarded to the phone's
+`anubee` and its exit status returned. It adds no BPF and loads no uprobe, so the
+detectability firewall is untouched: the tracer it starts is the stealthy
+`triage` bundle.
+
+Commands: `setup`, `check`, `detonate SAMPLE [--family NAME] [--minutes N]
+[--no-grant]`, `report RUN_DIR`, `clean [--discard]`, `relearn [PKG...]`. `batch`
+is reserved and prints that it arrives later. A sample is a path to an APK or an
+archive, or a 64-hex sha256 resolved to `~/anubee-lab/samples/<sha256>.zip`.
+
+### 8.5.1 One run
+
+```mermaid
+flowchart TD
+    A[preflight: check] -->|fail| X3[exit 3]
+    A --> B[load baseline, phone must match it, work dir must be empty]
+    B -->|not clean or not ready| X4[exit 4]
+    B --> C[prepare sample in a temp dir: unzip, aapt badging, re-sign if needed]
+    C -->|refused| X2[exit 2]
+    C --> D[before-snapshot, create run dir]
+    D --> E[stream APK in with adb exec-in, pm install, learn the package]
+    E --> F[start tracer detached: anubee mod triage -P pkg --no-launch]
+    F --> G[mark launch, start the app]
+    G --> H[watch, then grants each wrapped in marks, watch the rest]
+    H --> I[mark stop, SIGINT the tracer, wait]
+    I --> J[collect: run.jsonl, marks, console.log, payload tar stream, fakenet log slice]
+    J -->|failed| Q[quarantine: stopped and disabled, run kept on the phone]
+    J --> K[after-snapshot and diff, cleanup back to baseline, rm work dir]
+    K --> L[verify against baseline]
+    L --> M[build report.html and open it]
+    Q --> X6[exit 6]
+    L -->|not clean| X5[exit 5]
+    M --> X0[exit 0, or 7 / 130 if the run errored or was interrupted]
+```
+
+- The sample is extracted only into a temporary directory on the computer,
+  never run there, and streamed to the phone over `adb exec-in`. Payloads come
+  back as a tar stream; each member is checked (no absolute paths, `..`, links or
+  devices) and the file count must equal the phone's.
+- The tracer is started from a small script written to the phone's work dir and
+  detached (`setsid`), because `su` keeps adb attached until its child exits. Its
+  pid is kept in a pidfile; stopping trusts that pid only when its `/proc` comm is
+  `anubee`, and the check and the signal go in one phone command, so a stale pid
+  is never signalled.
+- Window: `--minutes` (default 4). The first `min(60 s, a quarter of the run)` is
+  watched with no grants; then grants, then the rest. If a grant killed the app it
+  is relaunched.
+- Cleanup steps are idempotent and a Ctrl-C re-runs a step instead of skipping
+  it. After the body returns, SIGINT/SIGTERM/SIGHUP are ignored until the phone is
+  verified. Exit precedence when several apply: 6 > 5 > 7 > 130.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Collected, phone matches the baseline, report written |
+| 2 | Usage error, or sample refused (missing, unsafe archive, not exactly one APK, cannot be signed) |
+| 3 | Preflight failed |
+| 4 | Phone not clean or not ready before the run, or the package is already installed |
+| 5 | Phone not clean after cleanup (a stuck tracer, a late tracer, a leftover admin or package) |
+| 6 | Collection failed: nothing deleted, the sample disabled (quarantine), run kept in the phone work dir |
+| 7 | Run error during install or start; stopped, collected and cleaned |
+| 130 | Interrupted; stopped, collected and cleaned |
+
+### 8.5.2 Two network layers
+
+```mermaid
+flowchart LR
+    subgraph Phone
+        S[sample]
+        J["jail: iptables + ip6tables<br/>drop on every interface except lo"]
+        S --> J
+    end
+    subgraph Computer
+        H["Wi-Fi with no uplink<br/>hotspot or router with no WAN cable"]
+        F["fakenet<br/>DNS 5300, HTTP 8080, TLS 8443"]
+        H --- F
+    end
+    J -->|"DNS and TCP on wlan: DNAT to the lab address"| H
+    J -.->|"everything else: dropped"| D((dropped))
+    H -. no route out .-> N((internet))
+```
+
+1. **No-uplink Wi-Fi.** The phone joins a network that has no route to the
+   internet (the Windows hotspot with no shared connection, or a router with the
+   WAN cable out). This layer alone covers the window before the jail is up.
+2. **Phone jail** (`phone/lab-net.sh`, installed under `/data/adb/anubee-lab`).
+   Every DNS and TCP packet leaving on Wi-Fi is redirected (DNAT) to fakenet on
+   the lab address; everything else, on every interface except loopback and for
+   IPv6 too, is dropped. Allowed on Wi-Fi only: DHCP renew, the fakenet ports on
+   the lab address, and ICMPv6 neighbour/router discovery and MLDv2 to link-local
+   or `ff02::/16`, so ping cannot carry data out. FORWARD is dropped. It fails
+   closed: on any other Wi-Fi network nothing leaves because the lab address is
+   not there. `on`, `off` and `reapply` take a `mkdir` lock; `check` verifies the
+   rules exist and come first.
+3. **Watchdog** (`phone/lab-net-boot.sh`, installed as a root-manager
+   `service.d` hook). Every 5 s it reapplies the jail unless the off-flag is set
+   by `lab-net.sh off`. Setup starts it once on a running phone with
+   `LAB_NET_NO_RESET=1`; the boot-time lock reset is for boot only.
+
+`fakenet` (`anubee_host/fakenet.py`, started by preflight if it is not
+listening) binds the lab address only. DNS answers every A query with the lab
+address; HTTP and other plain TCP get a fixed reply; TLS is logged by server name
+(ClientHello) and closed. It never opens an outbound connection, caps and
+deadlines everything it reads, and writes JSONL (`~/anubee-lab/fakenet.jsonl`).
+Each run keeps only the slice added during the run as `fakenet.jsonl`.
+
+### 8.5.3 Preflight (`anubee check`)
+
+Fails closed: an empty, unparseable or ambiguous answer counts as unsafe. Every
+detonate, setup relearn and clean starts with it; `check` prints one
+`[ok]`/`[FAIL]`/`[skip]` line per check and exits 0, or 1 when a required check
+failed (2 on a bad `hotspot_mode`). The first failure of `adb` or `root` ends the run
+with no further phone calls.
+
+| Check | Passes when |
+|---|---|
+| `adb`, `root` | one device in state `device`; `su` gives uid 0 |
+| `unlocked` | user 0 is running and unlocked |
+| `sim` | every SIM slot is absent |
+| `mobile_data` | no `mobile_data*` setting is on |
+| `bluetooth` | `bluetooth_on` is off |
+| `tethering`, `usb tethering` | no Wi-Fi or USB tethering, and `sys.usb.config` readable without rndis/ncm |
+| `hotspot` | the lab address is up (started if not; skipped in router mode) |
+| `fakenet` | listening on the lab address (started if not) |
+| `wifi` | connected to the configured SSID with the supplicant COMPLETED |
+| `uplink route` | the default route to a public address leaves by the lab Wi-Fi interface |
+| `jail` | no off-flag, and `lab-net.sh check` passes (rules present, first in chain) |
+| `leak probe: fakenet` | a test TCP connection to a public address reaches fakenet |
+| `leak probe: ping` | a ping to a public address is blocked |
+| `anubee` | the phone binary is executable |
+
+The two probes send traffic, so they run only after every other required check
+passed; otherwise one `leak probe` line says it was not run.
+
+### 8.5.4 Marks
+
+Every automated phone action is wrapped in a lab mark (§7.7) written to
+`run.jsonl.marks` next to the trace, on the tracer's clock: `launch` just before
+the app is started, `grant-begin:<kind>` / `grant-end:<kind>` around each grant
+in the order `overlay`, `storage`, `runtime`, `notif`, `a11y`, and `stop` right
+before the tracer is interrupted. The run view uses them to tell what the lab did
+from what the sample did (a permission change inside a grant window is credited
+to the lab). Kinds: overlay (`appops SYSTEM_ALERT_WINDOW`), storage
+(`MANAGE_EXTERNAL_STORAGE`), runtime (`pm grant` of the declared runtime
+permissions), notif (notification listener), a11y (accessibility service).
+
+### 8.5.5 Run dir
+
+`~/anubee-lab/runs/<YYYYmmdd-HHMMSS>-<family>-<sha8>/`, mode 0700, files 0600:
+
+| File | Content |
+|---|---|
+| `meta.txt` | `key=value`: family, package, sha256, started, stopped, device model, Android release, and flags (`resigned`, `interrupted`, `aborted`, `warn`) |
+| `badging.txt` | `aapt dump badging` of the sample |
+| `before.txt`, `after.txt`, `state-changes.diff` | phone-state snapshots (packages, device admins, accessibility, notification listeners, SMS and home roles, overlay apps) and their difference |
+| `run.jsonl`, `run.jsonl.marks`, `console.log` | the trace, lab marks and tracer console |
+| `payloads/` | saved dropped/in-memory payloads, each with its hash |
+| `fakenet.jsonl` | what the sample sent to the fake internet during the run |
+| `report.html` | the §8.1 run view |
+
+A `clean` that recovers an uncollected run writes `<time>-recovered/` the same way.
+
+Lab state (outside the repo): `~/anubee-lab/lab.json` (SSID, hotspot mode,
+lab address, Wi-Fi interface, paths), `secrets/` (0700; hotspot password,
+keystore password, optional MalwareBazaar key; never printed), `baseline-state.json`,
+`noise-device.json`, `fakenet.jsonl`, `samples/`, `lab.keystore`. On the phone:
+`/data/adb/anubee-lab/` (jail, config, off-flag, lock), the `service.d` hook, and
+the work dir `/data/local/tmp/lab`.
+
+### 8.5.6 Noise profile layers
+
+The page hides what every ordinary app does. The profile is merged per report
+from layers: the shipped base for the Android release
+(`profiles/base-android-16.json`: framework keys seen in at least `min_apps` of
+seven baseline apps and reviewed), plus the device layer
+(`noise-device.json`, written by `relearn`), merged by union: a key is noise when it is common enough in any
+layer, under that layer's own `min_apps`. A key that is vendor, app or device specific is
+never put in a base profile. Last, the **never-hide** list
+(`tools/mod-view/never-hide.json`, shared with the view model) is applied to every
+profile: sections (`a11y`, `dexload`) and key prefixes (root and emulator
+probes: `su`, `which su`, `getprop ro.`, framework and emulator property
+prefixes, `/proc/` file reads) are always shown, however many apps made them. A
+missing or unreadable device layer is a warning and the base alone is used.
+
+### 8.5.7 Setup, relearn, clean
+
+**`setup`** (interactive; safe to re-run):
+
+1. Checks the host tools; asks for the SSID and hotspot mode; saves `lab.json`.
+2. Creates `/data/adb/anubee-lab` (0700), pushes the phone `anubee`, the jail
+   scripts, `lab.conf` and the boot hook, and starts the watchdog if none runs.
+3. Clears the off-flag and turns the jail on, verifying it. **It will not join
+   Wi-Fi without a verified jail.**
+4. First time: asks you to type `yes` that no sample has been installed, and
+   stores the clean-phone baseline. Later: refuses to continue if the phone differs
+   from the baseline.
+5. Starts the hotspot, takes the hotspot password from the stored secret, the
+   starter output, or a hidden prompt, stores it (0600), and joins.
+6. Runs the preflight; lists any root-manager or hooking apps on the phone that
+   a sample could look for and asks to continue; optionally stores a keystore
+   password (for re-signing) and a MalwareBazaar key; offers `relearn`.
+
+**`relearn [PKG...]`** requires a passing preflight, a baseline and a clean phone.
+It traces up to four preinstalled launcher apps (or the packages you name; apps
+that look like settings, dialer, contacts, messaging or launcher are skipped) for
+90 seconds each under `triage`, then writes `noise-device.json`. Exit 5 if the
+phone differs from the baseline afterwards.
+
+**`clean [--discard]`** brings the phone back to the baseline:
+
+1. Verifies the jail and removes any leftover credential file.
+2. Stops a running tracer. If it cannot be stopped it quarantines added
+   packages and exits 6, deleting nothing.
+3. If a run is on the phone: recovers it into `<time>-recovered/` first; if that
+   fails the sample is disabled, the run stays, and the exit is 6. `--discard`
+   deletes the uncollected run without collecting it (and says so).
+4. Removes added packages, accessibility and notification-listener entries and
+   other state back to the baseline, then the work dir.
+5. **Device-admin recovery.** A sample that became a device admin cannot be
+   uninstalled. `clean` tries `dpm remove-active-admin`; for an admin that
+   refuses it, the root route edits `/data/system/device_policies.xml` (the file
+   is converted with `abx2xml`/`xml2abx` when it is in the binary format, otherwise
+   the edit is refused), restores its context, and needs a **reboot**. `clean` offers
+   to reboot, waits for boot, re-checks the jail, then uninstalls. If you decline
+   it says to reboot and run `clean` again.
+6. Verifies against the baseline. Exit 0 clean; 5 not clean (or the state is
+   unknown after an error); 6 a run could not be collected; 1 cannot start (no
+   baseline, phone not reachable).
+
+### 8.5.8 Safety rules
+
+- **Fails closed.** Anything unclear is refusal. No phone action before a
+  passing preflight; the leak probes only after every other required check.
+- **No join without the jail.** Setup and clean verify the jail first; the jail
+  covers every interface except loopback, v4 and v6, and is reapplied by the
+  watchdog every 5 s. Refused with a SIM, mobile data, Bluetooth or tethering on.
+- **Sample handling.** Encrypted at rest (archive password `infected`),
+  extracted only into a temp directory, size/member/symlink limits, never run on
+  the computer; an already-installed package is never replaced.
+- **Collect before delete.** The work dir is removed only after a verified
+  collection; on failure the sample is stopped and disabled and the evidence stays.
+- **Stop always runs** for a launched tracer, and the phone is verified against
+  the baseline last; an unverified phone is exit 5.
+- **Secrets** are stored 0600 in a 0700 directory, refused through symlinks, and
+  never printed.
+- **Known residual risk.** `AF_PACKET` sockets (root) bypass netfilter; the jail
+  assumes the sample does not have root.
 
 ## 9. Detectability analysis
 

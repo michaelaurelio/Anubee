@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# Self-asserting tests for phone state: snapshot, diff, cleanup, is_clean, baseline.
+# Run: python3 tools/detonate/test_phonestate.py  (no pytest dependency)
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "testdata"))
+from anubee_host import phonestate  # noqa: E402
+from phonesim import PKG, make_phone  # noqa: E402
+
+checks = 0
+failures = 0
+
+
+def check(cond, msg):
+    global checks, failures
+    checks += 1
+    if not cond:
+        failures += 1
+        print(f"  FAIL: {msg}")
+
+
+def test_snapshot_sections():
+    f = make_phone(admins=["ComponentInfo{a.b/a.b.Adm}"], overlay=["x: allow"])
+    s = phonestate.snapshot(f)
+    check(set(s) == set(phonestate.SECTIONS), f"all sections: {sorted(s)}")
+    check(s["packages"] == ["package:com.android.chrome"] and s["accessibility"] == ["null"]
+          and s["device_admins"] == ["admin=ComponentInfo{a.b/a.b.Adm}"] and s["default_home"] == ["com.launcher"],
+          f"parsed: {s}")
+
+
+def test_diff():
+    a = {"packages": ["package:a"], "accessibility": ["null"]}
+    b = {"packages": ["package:a", "package:b"], "accessibility": ["x/y"]}
+    d = phonestate.diff(a, b)
+    check(d == {"packages": {"added": ["package:b"], "removed": []},
+                "accessibility": {"added": ["x/y"], "removed": ["null"]}}, f"diff {d}")
+    check(phonestate.diff(a, a) == {}, "identical -> empty")
+    check("> package:b" in phonestate.format_diff(d), "format_diff lines")
+
+
+def test_cleanup_removes_added_admin_and_packages():
+    f = make_phone(packages={"package:com.android.chrome", f"package:{PKG}", "package:com.dropped.helper"},
+                   admins=[f"ComponentInfo{{{PKG}/{PKG}.Adm}}"], a11y=f"{PKG}/{PKG}.Svc", notif=f"{PKG}/{PKG}.Nls")
+    before = {"packages": ["package:com.android.chrome"], "device_admins": [], "accessibility": ["null"],
+              "notif_listeners": ["null"], "default_sms": ["com.sms"], "default_home": ["com.launcher"], "overlay_apps": []}
+    after = phonestate.snapshot(f)
+    w = phonestate.cleanup(f, PKG, before, after)
+    check(w == [], f"no warnings: {w}")
+    check(f.st["packages"] == {"package:com.android.chrome"}, f"sample and dropped helper uninstalled: {f.st['packages']}")
+    check(f.st["admins"] == [] and f.st["a11y"] == "null" and f.st["notif"] == "null", "admin removed, settings restored")
+    calls = [c for _, c in f.calls]
+    i_admin = next(i for i, c in enumerate(calls) if "remove-active-admin" in c)
+    i_unin = next(i for i, c in enumerate(calls) if "pm uninstall" in c)
+    check(i_admin < i_unin, "admin removed before uninstall")
+    ok, issues = phonestate.is_clean(f, before)
+    check(ok and issues == [], f"clean again: {issues}")
+
+
+def test_cleanup_warns_when_uninstall_fails():
+    before = phonestate.snapshot(make_phone())
+    f = make_phone(packages={"package:com.android.chrome", f"package:{PKG}"}, uninstall_ok=False)
+    w = phonestate.cleanup(f, PKG, before, phonestate.snapshot(f))
+    check(len(w) == 1 and PKG in w[0], f"warning names the package: {w}")
+
+
+def test_cleanup_empty_before_never_mass_uninstalls():
+    f = make_phone()
+    before = {"packages": []}
+    w = phonestate.cleanup(f, PKG, before, phonestate.snapshot(f))
+    unins = [c for _, c in f.calls if "pm uninstall" in c]
+    check(unins == [f"pm uninstall '{PKG}'"] and any("no packages" in x for x in w), f"only the sample: {unins} {w}")
+
+
+def test_hostile_names_are_quoted_or_skipped():
+    f = make_phone(packages={"package:com.android.chrome", "package:a';reboot;'"})
+    before = {"packages": ["package:com.android.chrome"]}
+    w = phonestate.cleanup(f, None, before, phonestate.snapshot(f))
+    check(not any("reboot" in c for _, c in f.calls if "uninstall" in c) and w, f"odd package skipped: {w}")
+
+
+def test_is_clean_reports_extra_package():
+    f = make_phone(packages={"package:com.android.chrome", "package:evil.extra"})
+    ok, issues = phonestate.is_clean(f, {"packages": ["package:com.android.chrome"]})
+    check(not ok and any("evil.extra" in i for i in issues), f"dirty: {issues}")
+
+
+def test_baseline_roundtrip():
+    with tempfile.TemporaryDirectory() as d:
+        check(phonestate.load_baseline(d) is None, "missing -> None")
+        s = phonestate.snapshot(make_phone())
+        p = phonestate.save_baseline(d, s)
+        check(p.name == "baseline-state.json" and phonestate.load_baseline(d) == s, "roundtrip")
+        p.write_text("{not json")
+        try:
+            phonestate.load_baseline(d)
+            check(False, "corrupt accepted")
+        except ValueError:
+            check(True, "")
+
+
+def main():
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+    print(f"test_phonestate: {checks} checks, {failures} failures")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

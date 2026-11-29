@@ -56,6 +56,28 @@ def test_detonate_rejects_bad_sample_word():
     check(rc == 2, "missing sample returns 2")
 
 
+def test_detonate_wires_to_run_and_maps_exit_codes():
+    saved = cli.runmod.detonate
+    seen = {}
+
+    def fake(sample, cfg, adb, host, **kw):
+        seen.update(sample=sample, kw=kw)
+        if sample == "b" * 64:
+            raise cli.runmod.DetonateFailed(4, "dirty", None)
+        return "/runs/r"
+    cli.runmod.detonate = fake
+    try:
+        rc, out, _ = run(["detonate", "a" * 64, "--family", "f", "--minutes", "2", "--no-grant"], adb=object())
+        check(rc == 0 and seen["sample"] == "a" * 64 and seen["kw"] == {"minutes": 2.0, "grant": False, "family": "f"},
+              f"wired: {rc} {seen}")
+        rc, _, err = run(["detonate", "b" * 64], adb=object())
+        check(rc == 4 and "dirty" in err, f"exit code passes through: {rc}")
+        rc, _, _ = run(["detonate", "a" * 64, "--minutes", "0"], adb=object())
+        check(rc == 2, "non-positive minutes is usage")
+    finally:
+        cli.runmod.detonate = saved
+
+
 def test_reserved_words_route():
     saved = dict(cli.HANDLERS)
     try:
@@ -107,6 +129,7 @@ def test_forward_marker_edge_cases():
 def main():
     test_help_text()
     test_detonate_rejects_bad_sample_word()
+    test_detonate_wires_to_run_and_maps_exit_codes()
     test_reserved_words_route()
     test_batch_not_yet()
     test_forward_other_subcommands()

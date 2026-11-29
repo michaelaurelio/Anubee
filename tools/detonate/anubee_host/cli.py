@@ -4,7 +4,7 @@ import os
 import re
 import sys
 
-from . import config, preflight
+from . import config, preflight, run as runmod
 from .adb import Adb, phone_cmd
 
 HELP_TEXT = ("run a suspicious app safely on the lab phone and get a timeline page of what it did. "
@@ -21,12 +21,18 @@ def _not_yet(name):
     return handler
 
 
+def _host(cfg, who):
+    if cfg.hotspot_mode not in ("windows", "router"):
+        print(f"anubee {who}: unknown hotspot_mode {cfg.hotspot_mode!r} (windows or router)", file=sys.stderr)
+        return None
+    return (preflight.WindowsHost if cfg.hotspot_mode == "windows" else preflight.RouterHost)(cfg)
+
+
 def _check(args, adb) -> int:
     cfg = config.load()
-    if cfg.hotspot_mode not in ("windows", "router"):
-        print(f"anubee check: unknown hotspot_mode {cfg.hotspot_mode!r} (windows or router)", file=sys.stderr)
+    host = _host(cfg, "check")
+    if host is None:
         return 2
-    host = (preflight.WindowsHost if cfg.hotspot_mode == "windows" else preflight.RouterHost)(cfg)
     return preflight.check_main(adb if adb is not None else Adb(), cfg, host)
 
 
@@ -60,17 +66,36 @@ def _detonate(args, adb) -> int:
     p = argparse.ArgumentParser(prog="anubee detonate", add_help=False)
     p.add_argument("sample", nargs="?")
     p.add_argument("-h", "--help", action="store_true")
+    p.add_argument("--family", default="unknown")
+    p.add_argument("--minutes", type=float, default=4)
+    p.add_argument("--no-grant", action="store_true")
     ns, _ = p.parse_known_args(args)
     if ns.help:
         print(HELP_TEXT)
-        print("\nusage: anubee detonate SAMPLE   (SAMPLE is a path or a 64-hex sha256)")
+        print("\nusage: anubee detonate SAMPLE [--family NAME] [--minutes N] [--no-grant]")
+        print("       (SAMPLE is a path or a 64-hex sha256)")
         return 0
     s = ns.sample
     if not s or not (os.path.isfile(s) or SHA256_RE.match(s)):
         print("anubee detonate: a sample must be a path or a 64-hex sha256", file=sys.stderr)
         return 2
-    print("anubee detonate: not implemented yet", file=sys.stderr)
-    return 1
+    if ns.minutes <= 0:
+        print("anubee detonate: --minutes must be positive", file=sys.stderr)
+        return 2
+    cfg = config.load()
+    host = _host(cfg, "detonate")
+    if host is None:
+        return 2
+    try:
+        d = runmod.detonate(s, cfg, adb if adb is not None else Adb(), host, minutes=ns.minutes,
+                            grant=not ns.no_grant, family=ns.family)
+    except runmod.DetonateFailed as e:
+        print(f"anubee detonate: {e}", file=sys.stderr)
+        if e.run_dir:
+            print(f"anubee detonate: run kept in {e.run_dir}", file=sys.stderr)
+        return e.code
+    print(f"anubee detonate: done, {d}")
+    return 0
 
 
 def main(argv, adb=None) -> int:

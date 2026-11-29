@@ -1193,3 +1193,50 @@ test('with no TLD list every dot of a hostname is bracketed; IPv4 keeps the last
   N.setTlds('com\n');
   assert.equal(N.defang('cdn.example.com'), 'cdn.example[.]com');
 });
+
+// ---- never-hide list: security-relevant findings stay visible under any noise profile ----
+const NH_CASES = JSON.parse(data('never-hide-cases.json'));
+test('never-hide: matching findings are never noise, even listed at count 99; the rest follow the profile', () => {
+  for (const c of NH_CASES) {
+    const prof = { version: 1, min_apps: 1, keys: { [c.section + '\t' + c.key]: 99 } };
+    assert.equal(M.isNoise(prof, c.section, c.key), !c.never, `${c.section} ${c.key}`);
+  }
+});
+
+test('never-hide: with no list loaded the built-in fallback still keeps a11y and dexload visible', async () => {
+  const { mkdtempSync, copyFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(path.join(tmpdir(), 'mv-'));
+  copyFileSync(path.join(here, 'model.js'), path.join(dir, 'model.js'));   // no never-hide.json beside it
+  const N = createRequire(import.meta.url)(path.join(dir, 'model.js'));
+  const prof = { keys: { 'a11y\tx': 99, 'dexload\tx': 99, 'exec\tsu': 99 } };
+  assert.equal(N.isNoise(prof, 'a11y', 'x'), false);
+  assert.equal(N.isNoise(prof, 'dexload', 'x'), false);
+  assert.equal(N.isNoise(prof, 'exec', 'su'), true);       // only sections are built in
+  N.setNeverHide('not json');                               // a bad list keeps the fallback
+  assert.equal(N.isNoise(prof, 'a11y', 'x'), false);
+  N.setNeverHide(data('../never-hide.json'));
+  assert.equal(N.isNoise(prof, 'exec', 'su'), false);
+});
+
+test('never-hide: every root and emulator exact prop name in the classifier is listed', (t) => {
+  let c;
+  try { c = readFileSync(path.join(here, '..', '..', 'src', 'modules', 'prop_read_classify.c'), 'utf8'); }
+  catch (e) { t.skip('classifier source not found'); return; }
+  const listed = new Set(JSON.parse(data('../never-hide.json')).props);
+  let n = 0;
+  for (const name of ['root_exact', 'emu_exact']) {
+    const body = c.match(new RegExp(name + '\\[\\] = \\{([^}]*)\\}'))[1];
+    for (const m of body.matchAll(/"([^"]+)"/g)) { n++; assert.ok(listed.has(m[1]), m[1]); }
+  }
+  assert.ok(n >= 25, String(n));
+});
+
+test('footer names the noise profile, escaped and defanged like any other string', () => {
+  const rec = [{ type: 'file_access', pid: 1, ts_ns: 1, path: '/data/noisy' }];
+  const prof = { version: 1, apps: ['a'], min_apps: 1, keys: { 'file\t/data/noisy': 1 }, name: 'base <b>http://evil.example.com/x</b>' };
+  const v = M.buildView({ records: rec, marksText: '', profile: prof, templates: T });
+  assert.ok(v.footer.includes('noise profile base <b>hxxp://evil.example[.]com/x</b>, version 1'), v.footer);
+  const plain = M.buildView({ records: rec, marksText: '', profile: { ...prof, name: undefined }, templates: T });
+  assert.ok(plain.footer.includes('(noise profile version 1, from 1 app)'), plain.footer);
+});

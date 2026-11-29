@@ -135,8 +135,42 @@ var AnubeeModView = (function () {
     return null;
   }
 
+  // Never-hide list (never-hide.json): findings no noise profile may hide. The
+  // built-in copy is sections only, so a forgotten list still keeps a11y and
+  // dexload visible. Loaded by setNeverHide(text) or, under Node, from beside this file.
+  var NEVER_FALLBACK = { sections: ['a11y', 'dexload'] };
+  var NEVER = null;
+  function setNeverHide(text) {
+    try {
+      var d = JSON.parse(String(text));
+      if (d && typeof d === 'object' && !Array.isArray(d)) NEVER = d;
+    } catch (e) { /* a bad list leaves the current one (or the built-in fallback) */ }
+  }
+  function neverList() {
+    if (!NEVER && typeof require === 'function') {
+      try { setNeverHide(require('fs').readFileSync(require('path').join(__dirname, 'never-hide.json'), 'utf8')); } catch (e) { /* fallback */ }
+    }
+    return NEVER || NEVER_FALLBACK;
+  }
+  function inList(l, v) { return Array.isArray(l) && l.indexOf(v) >= 0; }
+  // a prefix matches whole words: "su" is "su" or "su -c x", not "sudo"; one ending in
+  // punctuation ("/proc/", "getprop ro.") matches anything that starts with it
+  function prefixHit(p, key) {
+    if (typeof p !== 'string' || !p || key.slice(0, p.length) !== p) return false;
+    return /[^A-Za-z0-9_]$/.test(p) || key.length === p.length || /\s/.test(key.charAt(p.length));
+  }
+  function neverHidden(section, key) {
+    var n = neverList();
+    if (inList(n.sections, section)) return true;
+    if (n.keys && has(n.keys, section) && inList(n.keys[section], key)) return true;
+    if (section === 'prop' && inList(n.props, key)) return true;
+    var ps = n.prefixes && has(n.prefixes, section) ? n.prefixes[section] : null;
+    return Array.isArray(ps) && ps.some(function (p) { return prefixHit(p, key); });
+  }
+
   function isNoise(prof, section, key) {
     if (!KNOWN_SECTIONS[section]) return false;
+    if (neverHidden(section, key)) return false;
     var n = (prof.keys || {})[section + '\t' + key] || 0;
     return n >= (prof.min_apps === undefined ? 1 : prof.min_apps);
   }
@@ -1049,6 +1083,7 @@ var AnubeeModView = (function () {
   // hidden = findings()' hidden counts of the whole run when records was trimmed of noise,
   // pkg = the traced package when the caller knows it (else read from the records).
   function buildView(input) {
+    if (typeof input.neverHide === 'string') setNeverHide(input.neverHide);
     if (typeof input.tlds === 'string') setTlds(input.tlds);   // hosts without fs (a browser, a bundled app) pass the list in
     var records = input.records || [], T = input.templates, V = T.view;
     var meta = input.meta || {}, profile = input.profile || {};
@@ -1182,6 +1217,7 @@ var AnubeeModView = (function () {
     Object.keys(hid).forEach(function (k) { hiddenN += hid[k] && typeof hid[k].records === 'number' ? hid[k].records : 0; });
     if (hiddenN) {
       foot.push(words(F.hidden, { n: plural(hiddenN, 'record'), v: profile.version,
+        name: present(profile.name) ? String(profile.name) : null,
         apps: Array.isArray(profile.apps) && profile.apps.length ? plural(profile.apps.length, 'app') : null }));
     }
     // exempt records had nothing to check: never counted as checks that ran
@@ -1240,7 +1276,9 @@ var AnubeeModView = (function () {
     describe: describe,
     buildView: buildView,
     defang: defang,
+    isNoise: isNoise,
     setTlds: setTlds,
+    setNeverHide: setNeverHide,
     defangUrls: defangUrls
   };
 })();

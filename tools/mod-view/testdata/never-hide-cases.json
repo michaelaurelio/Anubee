@@ -1,0 +1,87 @@
+[
+ {
+  "section": "exec",
+  "key": "which su",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "su",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "su -c x",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "getprop ro.debuggable",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "id",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "id -u",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "sudo x",
+  "never": false
+ },
+ {
+  "section": "exec",
+  "key": "idmap2 x",
+  "never": false
+ },
+ {
+  "section": "proc",
+  "key": "exit signal 9",
+  "never": true
+ },
+ {
+  "section": "proc",
+  "key": "exit signal 11",
+  "never": false
+ },
+ {
+  "section": "prop",
+  "key": "ro.debuggable",
+  "never": true
+ },
+ {
+  "section": "prop",
+  "key": "ro.kernel.qemu",
+  "never": true
+ },
+ {
+  "section": "prop",
+  "key": "ro.product.model",
+  "never": false
+ },
+ {
+  "section": "file",
+  "key": "/proc/self/status",
+  "never": true
+ },
+ {
+  "section": "file",
+  "key": "/data/x",
+  "never": false
+ },
+ {
+  "section": "a11y",
+  "key": "anything at all",
+  "never": true
+ },
+ {
+  "section": "dexload",
+  "key": "x y /data/z.dex",
+  "never": true
+ }
+]

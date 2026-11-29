@@ -159,8 +159,49 @@ def load_profile(path):
     return prof
 
 
+# Never-hide list (tools/mod-view/never-hide.json): findings no noise profile may
+# hide. Missing or unreadable -> sections only, so a lost list still keeps a11y
+# and dexload visible.
+_NEVER_HIDE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod-view", "never-hide.json")
+_NEVER_FALLBACK = {"sections": ["a11y", "dexload"]}
+_never_hide = None
+
+
+def _never_list():
+    global _never_hide
+    if _never_hide is None:
+        try:
+            with open(_NEVER_HIDE_PATH, encoding="utf-8") as fh:
+                d = json.load(fh)
+            _never_hide = d if isinstance(d, dict) else _NEVER_FALLBACK
+        except (OSError, ValueError):
+            _never_hide = _NEVER_FALLBACK
+    return _never_hide
+
+
+def _prefix_hit(p, key):
+    """Whole words: "su" is "su" or "su -c x", not "sudo"; a prefix ending in
+    punctuation ("/proc/") matches anything that starts with it."""
+    if not isinstance(p, str) or not p or not key.startswith(p):
+        return False
+    return not (p[-1].isalnum() or p[-1] == "_") or len(key) == len(p) or key[len(p)].isspace()
+
+
+def never_hidden(section, key):
+    n = _never_list()
+    if section in (n.get("sections") or []):
+        return True
+    if key in ((n.get("keys") or {}).get(section) or []):
+        return True
+    if section == "prop" and key in (n.get("props") or []):
+        return True
+    return any(_prefix_hit(p, key) for p in (n.get("prefixes") or {}).get(section) or [])
+
+
 def is_noise(prof, section, key):
     if section not in KNOWN_SECTIONS:
+        return False
+    if never_hidden(section, key):
         return False
     return prof["keys"].get(f"{section}\t{key}", 0) >= prof.get("min_apps", 1)
 
@@ -454,7 +495,8 @@ def build_html(run_path, profile, marks_text=None, meta=None, badging=None, stat
     data = {"records": records, "pkg": pkg or infer_package(run_path), "marksText": marks_text, "profile": prof,
             "templates": json.loads(read("templates.json")), "meta": meta, "badging": badging,
             "staticApk": static_apk, "hidden": findings(run_path, profile, pkg)["hidden"]}
-    code = read("model.js") + "\n" + read("render.js") + "\nAnubeeModView.setTlds(" + _script_json(read("tlds.txt")) + ");"
+    code = (read("model.js") + "\n" + read("render.js") + "\nAnubeeModView.setTlds(" + _script_json(read("tlds.txt")) + ");"
+            "\nAnubeeModView.setNeverHide(" + _script_json(read("never-hide.json")) + ");")
     if "</script" in code.lower() or "</style" in read("view.css").lower():
         raise ValueError("view code would end its own element")
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"

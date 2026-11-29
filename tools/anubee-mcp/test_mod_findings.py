@@ -493,8 +493,37 @@ def final_fix_tests(d, fixture, prof, marks, here):
     check(ok, f"server html_out passes its inputs through (rc {pr.returncode}: {pr.stderr[-600:]})")
 
 
+def test_never_hide():
+    with open(os.path.join(TD, "never-hide-cases.json"), encoding="utf-8") as fh:
+        for c in json.load(fh):
+            prof = {"version": 1, "min_apps": 1, "keys": {f"{c['section']}\t{c['key']}": 99}}
+            check(mf.is_noise(prof, c["section"], c["key"]) == (not c["never"]), f"never-hide case {c['section']} {c['key']!r}")
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src", "modules", "prop_read_classify.c")
+    with open(root, encoding="utf-8") as fh:
+        src = fh.read()
+    with open(os.path.join(TD, "..", "never-hide.json"), encoding="utf-8") as fh:
+        listed = set(json.load(fh)["props"])
+    n = 0
+    for name in ("root_exact", "emu_exact"):
+        body = re.search(name + r"\[\] = \{([^}]*)\}", src).group(1)
+        for p in re.findall(r'"([^"]+)"', body):
+            n += 1
+            check(p in listed, f"never_hide_props_match_classifier: {p}")
+    check(n >= 25, "classifier prop names were found")
+    saved = mf._NEVER_HIDE_PATH
+    try:
+        mf._NEVER_HIDE_PATH = "/nonexistent/never-hide.json"
+        mf._never_hide = None
+        prof = {"keys": {"a11y\tx": 99, "dexload\tx": 99, "exec\tsu": 99}}
+        check(not mf.is_noise(prof, "a11y", "x") and not mf.is_noise(prof, "dexload", "x"), "fallback keeps a11y and dexload")
+        check(mf.is_noise(prof, "exec", "su"), "fallback is sections only")
+    finally:
+        mf._NEVER_HIDE_PATH, mf._never_hide = saved, None
+
+
 def main():
     test_prop_records_keyed_by_property()
+    test_never_hide()
     with tempfile.TemporaryDirectory() as d:
         b1 = write(d, "b1.jsonl", startup("org.example.benign.one", 100, 1000) + [
             # only one benign app does this: below the default threshold for 2 apps? no --
@@ -513,7 +542,8 @@ def main():
               "binder call made by every benign app is noise")
         check(mf.is_noise(prof, "file", "/data/data/com.vendor.gpu/driver_debug.config"),
               "driver probe seen in the baseline is noise -- learned, not hard-coded")
-        check(mf.is_noise(prof, "file", "/proc/<pid>/task"), "pid normalized out of /proc paths")
+        check(prof["keys"].get("file\t/proc/<pid>/task") == 2, "pid normalized out of /proc paths")
+        check(not mf.is_noise(prof, "file", "/proc/<pid>/task"), "a /proc path is never hidden, even as baseline noise")
         check(not any(k.startswith("perm\tinstalled") for k in prof["keys"]),
               "perm_change baseline snapshot is not behaviour")
 
@@ -553,9 +583,9 @@ def main():
         check("binder" not in sec, "baseline-only binder calls hidden")
         check(f["hidden"].get("binder", {}).get("records") == 1, "hidden records are counted, not lost")
         files = [x["key"] for x in sec.get("file", [])]
-        check(files == ["/data/data/com.example.bank/shared_prefs/a.xml"],
+        check(files == ["/proc/<pid>/task", "/data/data/com.example.bank/shared_prefs/a.xml"],
               f"only the new file probe remains (got {files})")
-        check(sec["file"][0]["errors"] == {"EACCES": 1}, "failed outcomes summarized per finding")
+        check(sec["file"][1]["errors"] == {"EACCES": 1}, "failed outcomes summarized per finding")
         check(not any("cache/x" in k for k in files), "own app dir opens are not findings")
         net = sec.get("net", [])
         check(len(net) == 1 and net[0]["count"] == 2 and net[0]["key"] == "tcp 203.0.113.5:3434",

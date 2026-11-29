@@ -140,6 +140,8 @@
       "declaredUnchecked": "Declared in the app: {n} (not checked against grants in this run).",
       "hidden": {
         "first": [
+          "Hidden because ordinary apps do the same (noise profile {name}, version {v}, from {apps}): {n}.",
+          "Hidden because ordinary apps do the same (noise profile {name}): {n}.",
           "Hidden because ordinary apps do the same (noise profile version {v}, from {apps}): {n}.",
           "Hidden because ordinary apps do the same: {n}."
         ]

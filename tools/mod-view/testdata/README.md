@@ -37,3 +37,5 @@ both suites check their parser against it.
 `sample-run.marks`: `launch` +0; `grant-begin:overlay` +48.2, `grant-end:overlay`
 +48.4 (around the +48.3 change); `grant-begin:all` +50.8, `grant-end:all` +51.0
 (around +50.9); `stop` +265.
+
+`never-hide-cases.json` — `{section, key, never}` cases read by both the JS and Python tests: a `never` finding is never noise even listed at count 99; the rest follow the profile.

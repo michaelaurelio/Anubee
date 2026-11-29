@@ -1,0 +1,56 @@
+{
+ "sections": [
+  "a11y",
+  "dexload"
+ ],
+ "keys": {
+  "proc": [
+   "exit signal 9"
+  ]
+ },
+ "prefixes": {
+  "file": [
+   "/proc/"
+  ],
+  "exec": [
+   "su",
+   "which su",
+   "getprop ro.",
+   "id"
+  ]
+ },
+ "props": [
+  "ro.debuggable",
+  "ro.secure",
+  "ro.build.type",
+  "ro.build.tags",
+  "ro.build.selinux",
+  "ro.boot.verifiedbootstate",
+  "ro.boot.veritymode",
+  "ro.boot.flash.locked",
+  "ro.boot.vbmeta.device_state",
+  "ro.boot.warranty_bit",
+  "ro.warranty_bit",
+  "persist.sys.usb.config",
+  "sys.usb.state",
+  "service.adb.root",
+  "init.svc.adbd",
+  "ro.adb.secure",
+  "ro.allow.mock.location",
+  "ro.boot.selinux",
+  "ro.kernel.qemu",
+  "ro.boot.qemu",
+  "ro.hardware",
+  "ro.boot.hardware",
+  "ro.product.board",
+  "ro.board.platform",
+  "ro.bootloader",
+  "ro.boot.bootloader",
+  "gsm.version.baseband",
+  "ro.build.characteristics",
+  "ro.hardware.audio.primary",
+  "ro.radio.use-ppp",
+  "init.svc.qemud",
+  "ro.nox"
+ ]
+}

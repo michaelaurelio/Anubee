@@ -1,0 +1,5 @@
+Users:
+  UserInfo{0:Owner:c13} serialNo=0 isPrimary=true
+    State: RUNNING_LOCKED
+  UserInfo{10:Guest:4} serialNo=10
+    State: RUNNING_UNLOCKED

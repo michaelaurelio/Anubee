@@ -4,6 +4,7 @@ import os
 import re
 import sys
 
+from . import config, preflight
 from .adb import Adb, phone_cmd
 
 HELP_TEXT = ("run a suspicious app safely on the lab phone and get a timeline page of what it did. "
@@ -20,8 +21,18 @@ def _not_yet(name):
     return handler
 
 
+def _check(args, adb) -> int:
+    cfg = config.load()
+    if cfg.hotspot_mode not in ("windows", "router"):
+        print(f"anubee check: unknown hotspot_mode {cfg.hotspot_mode!r} (windows or router)", file=sys.stderr)
+        return 2
+    host = (preflight.WindowsHost if cfg.hotspot_mode == "windows" else preflight.RouterHost)(cfg)
+    return preflight.check_main(adb if adb is not None else Adb(), cfg, host)
+
+
 # word -> handler(args: list[str], adb: Adb) -> int ; later tasks replace these
 HANDLERS = {w: _not_yet(w) for w in RESERVED}
+HANDLERS["check"] = _check
 
 
 # status marker on its own line; the bare echo guarantees it starts a line even

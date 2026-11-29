@@ -1,0 +1,5 @@
+Wi-Fi is enabled
+Wi-Fi scan is always available: false
+mWifiInfo SSID: "labnet", BSSID: 02:00:00:aa:bb:cc, MAC: 02:11:22:33:44:55, Security type: 2, Supplicant state: COMPLETED, Wi-Fi standard: 4, RSSI: -48, Link speed: 72Mbps, Tx Link speed: 72Mbps, Max Supported Tx Link speed: 72Mbps, Frequency: 2437MHz, Net ID: 3, Metered hint: false, score: 60
+mLastBssid 02:00:00:aa:bb:cc
+mLastNetworkId 3

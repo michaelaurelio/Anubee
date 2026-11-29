@@ -1,0 +1,4 @@
+Tethering:
+  Tethered interfaces: []
+  Local-only interfaces: [wlan1]
+  Errored interfaces: []

@@ -1,0 +1,2 @@
+Wi-Fi is enabled
+mWifiInfo SSID: <unknown ssid>, BSSID: <none>, MAC: 02:11:22:33:44:55, Supplicant state: DISCONNECTED, RSSI: -127

@@ -1,0 +1,8 @@
+Tethering:
+  Configuration:
+    USB regexs: [rndis\d]
+    Wifi regexs: [wlan\d]
+  Tethered interfaces: []
+  Local-only interfaces: []
+  Errored interfaces: []
+  Upstream: none

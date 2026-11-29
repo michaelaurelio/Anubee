@@ -5,7 +5,7 @@
 # text). Exits 0 on pass, non-zero on fail, so it drops into CI / `make` / loops.
 #
 # Usage:
-#   scripts/device-test.sh [lib|lib-records|syscalls|syscalls-argwarn|trace-syscalls|massdelete-detect|exfil-detect|accessibility-detect|fileless-detect|dexload-detect|net|screencapture-detect|correlate-returns|dump-now|mark|all]  # default: all
+#   scripts/device-test.sh [lib|lib-records|syscalls|syscalls-argwarn|trace-syscalls|massdelete-detect|exfil-detect|accessibility-detect|fileless-detect|dexload-detect|net|screencapture-detect|correlate-returns|dump-now|mark|detonate-check|all]  # default: all
 #
 # Env overrides:
 #   ANUBEE_TEST_PKG=<package>    target app   (default: com.android.deskclock)
@@ -13,6 +13,8 @@
 #   ANUBEE_SCREENREC_PKG / _SVC / _ACTION   a pre-installed screen recorder's
 #                                package, exported service (e.g. .RecordingService)
 #                                and its start action; screencapture-detect skips if unset
+#   ANUBEE_DETONATE_TEST=1       run the detonate-check assertion (needs the lab set up:
+#                                `tools/detonate/anubee setup`); skipped when unset
 #
 # WHY each anubee run gets its OWN `su -c`: chaining `am force-stop ...; anubee ...`
 # inside a single `su -c` runs anubee under an intermediate shell in a reduced
@@ -1478,6 +1480,20 @@ test_mark() {
     info "mark OK - two lines, ts_ns $t1 -> $t2"
 }
 
+# detonate-check: the computer-side lab preflight (`anubee check`) must pass on a set-up lab.
+# Opt-in: it needs the lab Wi-Fi, jail and fakenet, and it sends two probe packets.
+test_detonate_check() {
+    echo "=== detonate-check (lab preflight, opt-in) ==="
+    if [ "${ANUBEE_DETONATE_TEST:-}" != "1" ]; then
+        info "skipped: set ANUBEE_DETONATE_TEST=1 to run (needs a set-up lab)"
+        return 0
+    fi
+    local out rc
+    out="$("$ROOT/tools/detonate/anubee" check 2>&1)"; rc=$?
+    [ "$rc" = "0" ] || { echo "$out" >&2; fail "detonate-check: preflight exited $rc (expected 0)"; }
+    info "detonate-check OK - $(tail -n 1 <<<"$out")"
+}
+
 case "$WHAT" in
     lib)               test_lib ;;
     lib-records)       test_lib_records ;;
@@ -1509,8 +1525,9 @@ case "$WHAT" in
     correlate-returns) test_correlate_returns ;;
     dump-now)          test_dump_now ;;
     mark)              test_mark ;;
-    all)               test_lib; test_lib_records; test_syscalls; test_syscalls_jit; test_syscalls_vdso; test_syscalls_regs; test_syscalls_cfi; test_syscalls_argwarn; test_trace_syscalls; test_funcs_structured; test_mod_file_access; test_mod_follow_fork; test_mod_execve; test_mod_prop_read; test_mod_proc_event; test_mod_pkg_inject; test_mod_perm_watch; test_mod_binder_api; test_mod_no_launch; test_mod_triage; test_massdelete_detect; test_exfil_detect; test_accessibility_detect; test_fileless_detect; test_dexload_detect; test_net; test_screencapture_detect; test_correlate_returns; test_dump_now; test_mark ;;
-    *)        fail "unknown target '$WHAT' (expected: lib | lib-records | syscalls | syscalls-jit | syscalls-vdso | syscalls-regs | syscalls-cfi | syscalls-argwarn | trace-syscalls | funcs-structured | mod-file-access | mod-follow-fork | mod-execve | mod-prop-read | mod-proc-event | mod-pkg-inject | mod-perm-watch | mod-binder-api | mod-no-launch | mod-triage | massdelete-detect | exfil-detect | accessibility-detect | fileless-detect | dexload-detect | net | screencapture-detect | correlate-returns | dump-now | mark | all)" ;;
+    detonate-check)    test_detonate_check ;;
+    all)               test_lib; test_lib_records; test_syscalls; test_syscalls_jit; test_syscalls_vdso; test_syscalls_regs; test_syscalls_cfi; test_syscalls_argwarn; test_trace_syscalls; test_funcs_structured; test_mod_file_access; test_mod_follow_fork; test_mod_execve; test_mod_prop_read; test_mod_proc_event; test_mod_pkg_inject; test_mod_perm_watch; test_mod_binder_api; test_mod_no_launch; test_mod_triage; test_massdelete_detect; test_exfil_detect; test_accessibility_detect; test_fileless_detect; test_dexload_detect; test_net; test_screencapture_detect; test_correlate_returns; test_dump_now; test_mark; test_detonate_check ;;
+    *)        fail "unknown target '$WHAT' (expected: lib | lib-records | syscalls | syscalls-jit | syscalls-vdso | syscalls-regs | syscalls-cfi | syscalls-argwarn | trace-syscalls | funcs-structured | mod-file-access | mod-follow-fork | mod-execve | mod-prop-read | mod-proc-event | mod-pkg-inject | mod-perm-watch | mod-binder-api | mod-no-launch | mod-triage | massdelete-detect | exfil-detect | accessibility-detect | fileless-detect | dexload-detect | net | screencapture-detect | correlate-returns | dump-now | mark | detonate-check | all)" ;;
 esac
 
 forcestop

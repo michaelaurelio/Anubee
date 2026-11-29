@@ -94,7 +94,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-bd);outline-
 :host .glance h2,:host .iocs h2,:host .limits h2,:host .iocs h3.other{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 8px}
 :host .iocs h3.other{margin:12px 0 6px;padding-top:10px;border-top:1px solid var(--border-soft)}
 :host .glance ol{gap:2px}
-:host .glance a{grid-template-columns:20px minmax(0,1fr);gap:8px;padding:4px 6px;min-height:24px;border-radius:5px;font-size:12px;line-height:1.35}
+:host .glance a{grid-template-columns:20px minmax(0,1fr);gap:8px;padding:4px 6px;min-height:24px;border-radius:5px;font-size:12px;line-height:1.35;overflow-wrap:anywhere}
 :host .glance .n{width:18px;height:18px;font-size:11px;border-width:1.5px;margin-top:1px}
 :host .key{gap:4px 10px;font-size:11px;margin-top:8px;padding-top:8px}
 :host .key i{width:8px;height:8px}
@@ -105,7 +105,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-bd);outline-
 :host .t{font-family:var(--mono);font-size:11.5px;font-weight:600;padding-top:6px;color:var(--muted)}
 :host .dot{width:20px;height:20px;font-size:11px;border-width:1.5px;margin-top:4px;box-shadow:0 0 0 3px var(--surface)}
 :host .body{padding:0 0 10px}
-:host .card{background:var(--panel);border:1px solid var(--border);box-shadow:none;border-left:3px solid var(--app);border-radius:6px;padding:8px 10px}
+:host .card{background:var(--panel);border:1px solid var(--border);box-shadow:none;border-left:3px solid var(--app);border-radius:6px;padding:8px 10px;overflow-wrap:anywhere}
 :host .u .card{border-left-color:var(--muted)}
 :host .tac{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
 :host .card h3{font-size:13.5px;line-height:1.35;margin:1px 0 2px}
@@ -120,7 +120,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-bd);outline-
 :host .more{margin-top:8px;padding-top:8px;font-size:12px}
 :host .more dl{grid-template-columns:88px minmax(0,1fr);gap:3px 8px}
 :host .more dd{font-family:var(--mono);font-size:11.5px}
-:host .labnote{padding:4px 0 0}
+:host .labnote{padding:4px 0 0;overflow-wrap:anywhere}
 :host .labnote span{font-size:12px}
 :host .gap{font-size:11.5px;padding:0 0 8px}
 :host .ioc{gap:6px}

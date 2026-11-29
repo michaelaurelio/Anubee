@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .adb import sh_quote
-from .config import LabConfig, read_secret
+from .config import LabConfig
 
 JAIL_DIR = "/data/adb/anubee-lab"
 JAIL_SCRIPT = JAIL_DIR + "/lab-net.sh"
@@ -24,7 +24,6 @@ OFF_FLAG = JAIL_DIR + "/off"
 FAKENET_PORT = 8080
 PROBE_IP = "93.184.216.34"
 PING_IP = "1.1.1.1"
-SETTLE = 12          # seconds to wait after a Wi-Fi reconnect
 PROBE_TRIES = 4      # fakenet log is polled this many times, 1 s apart
 _sleep = time.sleep
 
@@ -50,16 +49,22 @@ def sim_present(states) -> bool:
 
 
 def wifi_ssid(dumpsys_wifi: str):
+    """The connected SSID, only when the supplicant is COMPLETED; otherwise None."""
     for line in dumpsys_wifi.splitlines():
         if "mWifiInfo" in line:
-            m = re.search(r'\bSSID: "([^"]*)"', line)
-            return m.group(1) if m else None
+            m = re.search(r'\bSSID: "(.*)", BSSID:', line)
+            if m and re.search(r"Supplicant state: COMPLETED\b", line):
+                return m.group(1)
+            return None
     return None
 
 
 def tethering_active(dumpsys_tethering: str) -> bool:
-    """True if any interface is tethered/local-only, or the output cannot be read as idle."""
+    """Active on any signal: a non-empty tethered/local-only list, a TetheredState or
+    LocalHotspotState line, or output that cannot be recognised as an idle report."""
     if "Tethering" not in dumpsys_tethering:
+        return True
+    if re.search(r"TetheredState|LocalHotspotState", dumpsys_tethering):
         return True
     seen_tethered = False
     for m in re.finditer(r"(?im)^\s*(Tethered|Local-only)\s+interfaces:\s*\[([^\]]*)\]", dumpsys_tethering):
@@ -68,6 +73,26 @@ def tethering_active(dumpsys_tethering: str) -> bool:
         if m.group(2).strip():
             return True
     return not seen_tethered
+
+
+def usb_tethering(sys_usb_config: str) -> bool:
+    """USB function list naming rndis/ncm; an empty value is unreadable, so also True."""
+    v = sys_usb_config.strip().lower()
+    return not v or "rndis" in v or "ncm" in v
+
+
+def mobile_data_on(settings_list_global: str):
+    """True if any mobile_data[N] key is not 0/null; None if the listing is unparseable."""
+    pairs = [l.split("=", 1) for l in settings_list_global.splitlines() if "=" in l]
+    if not pairs:
+        return None
+    return any(re.fullmatch(r"mobile_data\d*", k.strip()) and v.strip() not in ("0", "null")
+               for k, v in pairs)
+
+
+def route_dev(ip_route_get: str):
+    m = re.search(r"\bdev (\S+)", ip_route_get)
+    return m.group(1) if m and "unreachable" not in ip_route_get else None
 
 
 def user0_unlocked(dumpsys_user: str) -> bool:
@@ -79,8 +104,8 @@ def user0_unlocked(dumpsys_user: str) -> bool:
 
 
 def setting_on(value: str) -> bool:
-    """Fail closed: only '0', 'null' or empty is off."""
-    return value.strip() not in ("0", "null", "")
+    """Fail closed: only '0' or 'null' (Android's unset) is off; empty is on."""
+    return value.strip() not in ("0", "null")
 
 
 # ---- hosts ----------------------------------------------------------------
@@ -215,13 +240,25 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
             v = adb.shell(f"settings get global {key}").strip()
             return Check(name, not setting_on(v), f"{key}={v!r}")
         return f
-    add(_guard("mobile_data", setting("mobile_data", "mobile_data")))
+
+    def mobile():
+        on = mobile_data_on(adb.shell("settings list global"))
+        return Check("mobile_data", on is False,
+                     "no mobile_data key set" if on is False else
+                     "mobile data on" if on else "settings listing unreadable")
+    add(_guard("mobile_data", mobile))
     add(_guard("bluetooth", setting("bluetooth", "bluetooth_on")))
 
     def teth():
         active = tethering_active(adb.shell("dumpsys tethering"))
         return Check("tethering", not active, "tethering active or unreadable" if active else "no USB/Wi-Fi tethering")
     add(_guard("tethering", teth))
+
+    def usb():
+        v = adb.shell("getprop sys.usb.config").strip()
+        bad = usb_tethering(v)
+        return Check("usb tethering", not bad, f"sys.usb.config={v!r}" + (" (tethering or unreadable)" if bad else ""))
+    add(_guard("usb tethering", usb))
 
     def hotspot():
         if cfg.hotspot_mode == "router":
@@ -246,15 +283,15 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
             return Check("wifi", False, "no lab SSID configured: run anubee detonate setup")
         if wifi_ssid(adb.shell("dumpsys wifi")) == cfg.ssid:
             return Check("wifi", True, f"on {cfg.ssid}")
-        cred = read_secret("hotspot", dir=cfg.profile_dir)
-        if not cred:
-            return Check("wifi", False, f"phone not on {cfg.ssid} and no stored lab credential: "
-                                        "join it by hand or run anubee detonate setup")
-        adb.su(f"cmd wifi connect-network {sh_quote(cfg.ssid)} wpa2 {sh_quote(cred)}")   # output never shown
-        _sleep(SETTLE)
-        ok = wifi_ssid(adb.shell("dumpsys wifi")) == cfg.ssid
-        return Check("wifi", ok, f"reconnected to {cfg.ssid}" if ok else f"phone did not join {cfg.ssid}")
+        return Check("wifi", False, f"phone is not on the lab Wi-Fi {cfg.ssid}; run anubee detonate setup")
     add(_guard("wifi", wifi))
+
+    def route():
+        dev = route_dev(adb.shell(f"ip route get {PING_IP}"))
+        return Check("uplink route", dev == cfg.wifi_if,
+                     f"{PING_IP} leaves via {dev}" if dev == cfg.wifi_if else
+                     f"{PING_IP} routes via {dev or 'an unreadable route'}, expected {cfg.wifi_if}")
+    add(_guard("uplink route", route))
 
     def jail():
         if adb.su(f"test -e {OFF_FLAG} && echo OFF").strip():
@@ -268,8 +305,11 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
     if jail_ok and all(c.ok or not c.fatal for c in out):
         def probe():
             marker = f"lab-preflight-{secrets.token_hex(6)}.example"
-            adb.shell(f"(printf 'GET /pf HTTP/1.0\\r\\nHost: %s\\r\\n\\r\\n' {sh_quote(marker)}; sleep 2) "
-                      f"| timeout 5 nc {PROBE_IP} 80")
+            o = adb.shell(f"command -v nc >/dev/null 2>&1 || echo NO_NC; "
+                          f"(printf 'GET /pf HTTP/1.0\\r\\nHost: %s\\r\\n\\r\\n' {sh_quote(marker)}; sleep 2) "
+                          f"| timeout 5 nc {PROBE_IP} 80")
+            if "NO_NC" in o:
+                return Check("leak probe: fakenet", False, "nc is missing on the phone, cannot probe")
             seen = host.fakenet_contains(marker)
             for _ in range(PROBE_TRIES - 1):
                 if seen:
@@ -281,9 +321,14 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
         add(_guard("leak probe: fakenet", probe))
 
         def ping():
-            leaked = "LEAK" in adb.shell(f"ping -c1 -W2 {PING_IP} >/dev/null 2>&1 && echo LEAK; true")
-            return Check("leak probe: ping", not leaked,
-                         f"ping to {PING_IP} got out: jail broken" if leaked else f"ping to {PING_IP} blocked")
+            o = adb.shell(f"if command -v ping >/dev/null 2>&1; then ping -c1 -W2 {PING_IP} >/dev/null 2>&1 "
+                          "&& echo LEAK || echo BLOCKED; else echo NO_PING; fi")
+            if "NO_PING" in o:
+                return Check("leak probe: ping", False, "ping is missing on the phone, cannot probe")
+            ok = "BLOCKED" in o and "LEAK" not in o
+            return Check("leak probe: ping", ok,
+                         f"ping to {PING_IP} blocked" if ok else
+                         f"ping to {PING_IP} got out or gave no verdict: jail broken")
         add(_guard("leak probe: ping", ping))
     else:
         add(Check("leak probe", False, "not run: an earlier check failed, nothing is sent until the lab is verified"))

@@ -15,7 +15,6 @@ from anubee_host.config import LabConfig  # noqa: E402
 from fakeadb import FakeAdb  # noqa: E402
 
 preflight._sleep = lambda s: None
-preflight.SETTLE = 0
 
 checks = 0
 failures = 0
@@ -71,14 +70,16 @@ GREEN = {
     "root": ("su", r"^id -u$", "0\n"),
     "user": ("shell", r"dumpsys user", cap("dumpsys_user_unlocked.txt")),
     "sim": ("shell", r"getprop gsm\.sim\.state", "ABSENT\n"),
-    "mobile": ("shell", r"settings get global mobile_data", "0\n"),
+    "mobile": ("shell", r"settings list global", "airplane_mode_on=0\nmobile_data=0\nmobile_data1=0\nwifi_on=1\n"),
+    "usb": ("shell", r"getprop sys\.usb\.config", "mtp,adb\n"),
+    "route": ("shell", r"ip route get 1\.1\.1\.1", "1.1.1.1 via 192.168.137.1 dev wlan0 src 192.168.137.20 uid 0\n"),
     "bt": ("shell", r"settings get global bluetooth_on", "0\n"),
     "teth": ("shell", r"dumpsys tethering", cap("dumpsys_tethering_idle.txt")),
     "wifi": ("shell", r"dumpsys wifi", cap("dumpsys_wifi_on_lab.txt")),
     "offflag": ("su", r"test -e \S*/off", ""),
     "jail": ("su", r"lab-net\.sh check", "JAIL_OK\n"),
     "probe": ("shell", r"nc 93\.184\.216\.34 80", ""),
-    "ping": ("shell", r"ping -c1 -W2 1\.1\.1\.1", ""),
+    "ping": ("shell", r"ping -c1 -W2 1\.1\.1\.1", "BLOCKED\n"),
     "anubee": ("su", r"test -x", "ANUBEE_OK\n"),
 }
 
@@ -89,17 +90,15 @@ def adb_with(**over):
     return FakeAdb(list(d.values()))
 
 
-def run(adb, host=None, c=None, secret=None):
+def run(adb, host=None, c=None):
     host = host or FakeHost()
-    preflight.read_secret = lambda name, dir=None: secret
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         rc = preflight.check_main(adb, c or cfg(), host)
     return rc, out.getvalue(), err.getvalue()
 
 
-def run_list(adb, host=None, c=None, secret=None):
-    preflight.read_secret = lambda name, dir=None: secret
+def run_list(adb, host=None, c=None):
     return preflight.run_checks(adb, c or cfg(), host or FakeHost())
 
 
@@ -126,6 +125,26 @@ def test_wifi_and_tethering_parsers():
     check(preflight.tethering_active(cap("dumpsys_tethering_localonly.txt")), "local-only hotspot active")
     check(preflight.tethering_active(cap("dumpsys_tethering_garbage.txt")), "unparseable -> active (fail closed)")
     check(preflight.tethering_active(""), "empty -> active (fail closed)")
+    masked = cap("dumpsys_tethering_idle.txt") + "  rndis0 - TetheredState\n"
+    check(preflight.tethering_active(masked), "empty list cannot mask a TetheredState line")
+    check(preflight.tethering_active(cap("dumpsys_tethering_idle.txt") + "  wlan1 - LocalHotspotState\n"),
+          "LocalHotspotState line is active")
+    check(preflight.usb_tethering("rndis,adb") and preflight.usb_tethering("ncm") and preflight.usb_tethering(""),
+          "usb rndis/ncm/unreadable -> tethering")
+    check(not preflight.usb_tethering("mtp,adb"), "usb mtp,adb is fine")
+    check(preflight.mobile_data_on("mobile_data=0\nmobile_data1=1\n") is True, "mobile_data1=1 is on")
+    check(preflight.mobile_data_on("mobile_data=\n") is True, "empty value is on")
+    check(preflight.mobile_data_on("mobile_data=0\nmobile_data2=null\nother=1\n") is False, "0/null off")
+    check(preflight.mobile_data_on("garbage") is None, "unparseable listing")
+    check(preflight.route_dev("1.1.1.1 via 10.0.0.1 dev rmnet0 src 10.1.1.1") == "rmnet0", "route dev")
+    check(preflight.route_dev("RTNETLINK answers: Network is unreachable") is None, "unreachable -> None")
+    ssid_line = lambda s, st="COMPLETED": f'mWifiInfo SSID: "{s}", BSSID: 02:00:00:aa:bb:cc, Supplicant state: {st}, RSSI: -50\n'
+    check(preflight.wifi_ssid(ssid_line("lab net")) == "lab net", "ssid with a space")
+    check(preflight.wifi_ssid(ssid_line("l\u00e4b\u2603")) == "l\u00e4b\u2603", "unicode ssid")
+    check(preflight.wifi_ssid(ssid_line('lab" net')) == 'lab" net' != "lab", "quote inside ssid is not truncated to lab")
+    check(preflight.wifi_ssid(ssid_line("labnet", "ASSOCIATING")) is None, "not COMPLETED -> None")
+    check(preflight.wifi_ssid('mWifiInfo SSID: <unknown ssid>, BSSID: <none>, Supplicant state: COMPLETED\n') is None,
+          "unknown ssid -> None")
 
 
 def test_all_green():
@@ -145,17 +164,34 @@ def test_refuses_sim():
         check(rc != 0 and "[FAIL] sim" in out, f"sim {v!r} refused: {out}")
 
 
+def mob(v):
+    return ("shell", r"settings list global", v)
+
+
 def test_refuses_mobile_data():
-    for v in ("1\n", "2", "on", "garbage"):
-        rc, out, _ = run(adb_with(mobile=("shell", r"settings get global mobile_data", v)))
-        check(rc != 0 and "[FAIL] mobile_data" in out, f"mobile_data {v!r} refused")
-    for v in ("0\n", "null\n"):
-        rc, _, _ = run(adb_with(mobile=("shell", r"settings get global mobile_data", v)))
-        check(rc == 0, f"mobile_data {v!r} accepted")
+    for v in ("mobile_data=1\n", "mobile_data=0\nmobile_data1=1\n", "mobile_data=\n", "mobile_data=on\n", "garbage\n", ""):
+        rc, out, _ = run(adb_with(mobile=mob(v)))
+        check(rc != 0 and "[FAIL] mobile_data" in out, f"mobile_data listing {v!r} refused")
+    for v in ("mobile_data=0\nmobile_data1=null\nx=1\n",):
+        rc, _, _ = run(adb_with(mobile=mob(v)))
+        check(rc == 0, f"mobile_data listing {v!r} accepted")
+
+
+def test_refuses_usb_tethering():
+    for v in ("rndis,adb\n", "ncm\n", ""):
+        rc, out, _ = run(adb_with(usb=("shell", r"getprop sys\.usb\.config", v)))
+        check(rc != 0 and "[FAIL] usb tethering" in out, f"usb config {v!r} refused")
+
+
+def test_refuses_uplink_route():
+    for v in ("1.1.1.1 dev rmnet0 table 1 src 10.2.3.4\n", "1.1.1.1 dev tun0 src 10.8.0.2\n", "", "garbage\n",
+              "RTNETLINK answers: Network is unreachable\n"):
+        rc, out, _ = run(adb_with(route=("shell", r"ip route get", v)))
+        check(rc != 0 and "[FAIL] uplink route" in out, f"route {v!r} refused")
 
 
 def test_refuses_bluetooth():
-    for v in ("1\n", "yes", "2"):
+    for v in ("1\n", "yes", "2", "", "\n"):
         rc, out, _ = run(adb_with(bt=("shell", r"settings get global bluetooth_on", v)))
         check(rc != 0 and "[FAIL] bluetooth" in out, f"bluetooth {v!r} refused")
     rc, _, _ = run(adb_with(bt=("shell", r"settings get global bluetooth_on", "null\n")))
@@ -166,6 +202,28 @@ def test_refuses_tethering():
     for n in ("dumpsys_tethering_usb.txt", "dumpsys_tethering_localonly.txt", "dumpsys_tethering_garbage.txt"):
         rc, out, _ = run(adb_with(teth=("shell", r"dumpsys tethering", cap(n))))
         check(rc != 0 and "[FAIL] tethering" in out, f"{n} refused")
+    masked = cap("dumpsys_tethering_idle.txt") + "  rndis0 - TetheredState\n"
+    rc, out, _ = run(adb_with(teth=("shell", r"dumpsys tethering", masked)))
+    check(rc != 0 and "[FAIL] tethering" in out, "TetheredState line refused despite empty list")
+
+
+def test_every_fatal_check_withholds_probes():
+    cases = {
+        "sim": ("sim", ("shell", r"getprop gsm\.sim\.state", "READY\n")),
+        "mobile_data": ("mobile", mob("mobile_data1=1\n")),
+        "bluetooth": ("bt", ("shell", r"settings get global bluetooth_on", "1\n")),
+        "tethering": ("teth", ("shell", r"dumpsys tethering", cap("dumpsys_tethering_usb.txt"))),
+        "usb tethering": ("usb", ("shell", r"getprop sys\.usb\.config", "rndis,adb\n")),
+        "wifi": ("wifi", ("shell", r"dumpsys wifi", cap("dumpsys_wifi_other.txt"))),
+        "uplink route": ("route", ("shell", r"ip route get", "1.1.1.1 dev rmnet0 src 10.0.0.2\n")),
+    }
+    for name, (key, entry) in cases.items():
+        adb = adb_with(**{key: entry})
+        rc, out, _ = run(adb)
+        check(rc != 0 and f"[FAIL] {name}" in out, f"{name}: specific FAIL line")
+        check(not any("nc " in c for _, c in adb.calls), f"{name}: no nc call")
+        check(not any("ping" in c for _, c in adb.calls), f"{name}: no ping call")
+        check("leak probe: not run" in out, f"{name}: probe-not-run line printed")
 
 
 def test_refuses_locked():
@@ -203,51 +261,32 @@ def test_host_errors_fail_closed():
     check(rc != 0 and "[FAIL] hotspot" in out, "host exception is a failed check, not a crash")
 
 
-def test_refuses_wrong_ssid_without_lab_credentials():
+def test_wrong_ssid_is_fatal_and_never_connects():
+    import tempfile
+    from anubee_host.config import store_secret
     other = ("shell", r"dumpsys wifi", cap("dumpsys_wifi_other.txt"))
     adb = adb_with(wifi=other)
-    rc, out, _ = run(adb, secret=None)
-    check(rc != 0 and "[FAIL] wifi" in out, "wrong ssid fatal")
-    check(not any("connect-network" in c for _, c in adb.calls), "no connect attempt without a credential")
+    rc, out, _ = run(adb)
+    check(rc != 0 and "phone is not on the lab Wi-Fi labnet; run anubee detonate setup" in out, f"message:\n{out}")
+    check(not any("connect-network" in c for _, c in adb.calls), "no connect attempt")
+    with tempfile.TemporaryDirectory() as d:
+        store_secret("hotspot", SECRET, dir=d)
+        adb = adb_with(wifi=other)
+        rc, out, err = run(adb, c=cfg(profile_dir=d))
+        check(rc != 0, "wrong ssid fatal even with a stored credential")
+        check(not any("connect-network" in c for _, c in adb.calls), "no connect-network call with a stored credential")
+        check("s3cr3t" not in out + err + str(adb.calls), "credential never read or printed")
     adb = adb_with(wifi=("shell", r"dumpsys wifi", cap("dumpsys_wifi_disconnected.txt")))
-    rc, _, _ = run(adb, secret=None)
+    rc, _, _ = run(adb)
     check(rc != 0, "disconnected is fatal")
-
-
-def test_wrong_ssid_with_credential_one_attempt_never_leaks():
-    joined = [False]
-
-    def wifi(cmd):
-        return cap("dumpsys_wifi_on_lab.txt") if joined[0] else cap("dumpsys_wifi_other.txt")
-
-    def connect(cmd):
-        joined[0] = True
-        return "Connection initiated\n"
-    adb = adb_with(wifi=("shell", r"dumpsys wifi", wifi))
-    adb.add("su", r"cmd wifi connect-network", connect)
-    rc, out, err = run(adb, secret=SECRET)
-    conns = [c for _, c in adb.calls if "connect-network" in c]
-    check(rc == 0 and len(conns) == 1, f"one reconnect attempt then green: rc={rc} {conns}")
-    check("'s3cr3t-Pass'\\''word'" in conns[0], f"credential quoted via sh_quote: {conns}")
-    check(SECRET not in out + err and "s3cr3t" not in out + err, "credential never printed")
-    # failing reconnect: still one attempt, still no leak
-    adb = adb_with(wifi=("shell", r"dumpsys wifi", cap("dumpsys_wifi_other.txt")))
-    adb.add("su", r"cmd wifi connect-network", f"failed: bad password {SECRET}\n")
-    rc, out, err = run(adb, secret=SECRET)
-    conns = [c for _, c in adb.calls if "connect-network" in c]
-    check(rc != 0 and len(conns) == 1, "failed reconnect fatal, single attempt")
-    check("s3cr3t" not in out + err, f"credential redacted from output on failure: {out}{err}")
-    # outside the one connect call the credential is in no recorded call
-    others = [c for _, c in adb.calls if "connect-network" not in c]
-    check(not any("s3cr3t" in c for c in others), "credential only ever in the connect call")
 
 
 def test_refuses_when_jail_off_flag_set():
     adb = adb_with(offflag=("su", r"test -e \S*/off", "OFF\n"))
     rc, out, _ = run(adb)
     check(rc != 0 and "[FAIL] jail" in out and "anubee detonate setup" in out, f"off flag refused:\n{out}")
-    check(not any(" on" in c.split("lab-net.sh")[-1][:4] or "rm " in c for _, c in adb.calls),
-          "preflight never removes the flag or applies the jail")
+    check(not any("rm " in c or "lab-net.sh on" in c or "lab-net.sh off" in c for _, c in adb.calls),
+          "preflight never removes the flag or applies/removes the jail")
     check(not any("nc 93" in c or "ping" in c for _, c in adb.calls), "no active probe when the jail is not verified")
 
 
@@ -259,8 +298,13 @@ def test_refuses_when_jail_check_fails():
 
 
 def test_leak_probe():
-    rc, out, _ = run(adb_with(ping=("shell", r"ping -c1 -W2 1\.1\.1\.1", "LEAK\n")))
-    check(rc != 0 and "[FAIL] leak probe: ping" in out, "ping escaping is fatal")
+    for v in ("LEAK\n", "", "garbage\n", "NO_PING\n"):
+        rc, out, _ = run(adb_with(ping=("shell", r"ping -c1 -W2 1\.1\.1\.1", v)))
+        check(rc != 0 and "[FAIL] leak probe: ping" in out, f"ping reply {v!r} is fatal (needs explicit BLOCKED)")
+    rc, out, _ = run(adb_with(ping=("shell", r"ping -c1 -W2 1\.1\.1\.1", "NO_PING\n")))
+    check("ping is missing" in out, "missing ping says so")
+    rc, out, _ = run(adb_with(probe=("shell", r"nc 93\.184\.216\.34 80", "NO_NC\n")))
+    check(rc != 0 and "nc is missing" in out, "missing nc says so")
     rc, out, _ = run(adb_with(), FakeHost(marker_seen=False))
     check(rc != 0 and "[FAIL] leak probe: fakenet" in out, "marker not in fakenet log is fatal")
     adb = adb_with()
@@ -328,13 +372,15 @@ def main():
     test_all_green()
     test_refuses_sim()
     test_refuses_mobile_data()
+    test_refuses_usb_tethering()
+    test_refuses_uplink_route()
+    test_every_fatal_check_withholds_probes()
     test_refuses_bluetooth()
     test_refuses_tethering()
     test_refuses_locked()
     test_hotspot_modes()
     test_host_errors_fail_closed()
-    test_refuses_wrong_ssid_without_lab_credentials()
-    test_wrong_ssid_with_credential_one_attempt_never_leaks()
+    test_wrong_ssid_is_fatal_and_never_connects()
     test_refuses_when_jail_off_flag_set()
     test_refuses_when_jail_check_fails()
     test_leak_probe()

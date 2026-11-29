@@ -2003,7 +2003,7 @@ Design points worth knowing:
 - **`-q` does not suppress it.** `-q` governs per-event *stdout*; this is
   operational status on *stderr*.
 
-### 7.7 Lab markers (`anubee mark`)
+### 7.7 Lab markers (internal `mark` helper)
 
 `anubee mark <label> --file PATH` appends one JSON line to PATH (created 0644 if
 missing) and exits:
@@ -2102,7 +2102,7 @@ flowchart LR
 **Long-term:** a single unified `anubee-mcp` that treats `anubee funcs` structured
 output as a first-class trace source alongside syscalls. See [BACKLOG.md](BACKLOG.md).
 
-### 8.1 Run view (`mod_findings.py report --html`)
+### 8.1 Run view (`tools/mod-view/mod_findings.py report --html`)
 
 One `anubee mod` run as one self-contained HTML page: what the sample did,
 in order, with the lab's own actions told apart from it. The page model and
@@ -2127,9 +2127,8 @@ flowchart LR
     B --> D["Anubee Desktop Run tab<br/>(same model.js)"]
 ```
 
-- **Anubee Desktop.** Desktop vendors `tools/mod-view/` byte for byte into its
-  renderer and pins it by Anubee commit and per-file sha256; a drift test there
-  fails if a copy is edited or this directory changes without a re-vendor.
+- **Anubee Desktop.** Desktop loads `tools/mod-view/` directly from the
+  configured/sibling `Anubee` repository folder into its **Mod** tab.
 - **Embedding.** `render.js` and `view.css` also work inside a shadow root.
   `AnubeeModView.wireView(root, opts?)` finds each evidence panel through the
   button's own root, so it works in a document or a shadow root. `opts.copy(text)`

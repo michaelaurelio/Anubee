@@ -112,9 +112,8 @@ Anubee shows you, no matter how well it's hidden.
 | `anubee correlate` | Ties a specific function to the syscalls it triggers |
 | `anubee trace` | Runs `syscalls` and `funcs`/`lib` together in one launch |
 | `anubee mod` | Runs ready-made analyzers for specific malware behavior; `anubee mod triage` runs every stealthy one at once |
-| `anubee mark` | Writes a timestamped lab-action marker (e.g. `launch`, `stop`) to a file, on the same clock as the tracers |
 
-To read an `anubee mod` run as one page (what the sample did, in order, with the lab's own actions told apart), write its run view on the host: `python3 tools/anubee-mcp/mod_findings.py report noise.json run.jsonl --html run.html [--marks run.marks]`. The file is self-contained and opens in any browser. Hosts, IPs and URLs the sample contacted are shown defanged (`evil[.]com`, `hxxp://...`) so they cannot be clicked by accident; each indicator has Copy, and indicators whose shown value differs from the raw one (network values) also have Copy raw. Anubee Desktop shows the same view in its Run tab (Open JSONL on a mod run).
+To read an `anubee mod` run as one page (what the sample did, in order, with the lab's own actions told apart), write its run view on the host: `python3 tools/mod-view/mod_findings.py report noise.json run.jsonl --html run.html [--marks run.marks]`. The file is self-contained and opens in any browser. Hosts, IPs and URLs the sample contacted are shown defanged (`evil[.]com`, `hxxp://...`) so they cannot be clicked by accident; each indicator has Copy, and indicators whose shown value differs from the raw one (network values) also have Copy raw. Anubee Desktop shows the same view in its Mod tab (Open JSONL on a mod run).
 
 ---
 

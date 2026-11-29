@@ -3,7 +3,6 @@ Every phone action goes through Adb; every host action through an injectable sea
 (clock, tool runner, page opener, preflight). The sample is never run on the computer."""
 import importlib.util
 import io
-import json
 import os
 import platform
 import re
@@ -32,7 +31,6 @@ STOP_TRIES = 60
 START_JOIN = 2             # seconds to give the detached start before polling
 JOIN_TIMEOUT = 30          # finalize waits this long for a slow start thread
 HERE = Path(__file__).resolve().parent
-BASE_PROFILE = HERE.parent / "profiles" / "base-android-16.json"
 MOD_FINDINGS = HERE.parents[1] / "anubee-mcp" / "mod_findings.py"
 
 
@@ -116,16 +114,19 @@ def _step(fn):
 
 
 def stop_tracer(adb, cfg, clock) -> bool:
-    """Interrupt the tracer and wait for it. True = stuck: anything but a clear 'none' from pidof."""
+    """Interrupt the tracer and wait for it. The pidfile is trusted only if that pid's /proc comm is anubee,
+    checked and signalled in one phone command (a stale pid is never signalled and gets no stop mark).
+    Without a valid pidfile the pidof check alone decides. True = stuck: anything but a clear 'none'."""
     q = sh_quote
     pidfile = q(cfg.dev_dir + "/anubee.pid")
-    if adb.su(f"test -s {pidfile} && echo y || echo n").strip() != "n":
-        adb.su(phone_cmd(["mark", "stop", "--file", f"{cfg.dev_dir}/run.jsonl.marks"], anubee=cfg.anubee_path))
-        adb.su(f"kill -INT $(cat {pidfile})")
-    for _ in range(STOP_TRIES):
-        if adb.su(f"kill -0 $(cat {pidfile}) 2>/dev/null && echo y || echo n").strip() == "n":
-            break
-        clock.sleep(1)
+    mark = phone_cmd(["mark", "stop", "--file", f"{cfg.dev_dir}/run.jsonl.marks"], anubee=cfg.anubee_path)
+    sent = adb.su(f'p=$(cat {pidfile} 2>/dev/null); if [ -n "$p" ] && [ "$(cat /proc/$p/comm 2>/dev/null)" = anubee ]; '
+                  f'then {mark}; kill -INT "$p"; echo y; else echo n; fi').strip()
+    if sent == "y":
+        for _ in range(STOP_TRIES):
+            if adb.su(f"kill -0 $(cat {pidfile}) 2>/dev/null && echo y || echo n").strip() == "n":
+                break
+            clock.sleep(1)
     return adb.su("pidof anubee || echo none").strip() != "none"
 
 
@@ -134,7 +135,8 @@ def collect_run(adb, cfg, run_dir, tmp, warnings, say, need) -> bool:
     the tar goes through extract_tar's filter and its file count must match the phone's."""
     q, dev = sh_quote, cfg.dev_dir
     run_dir = Path(run_dir)
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(run_dir, 0o700)
     ok = True
     for name in ("run.jsonl", "run.jsonl.marks", "console.log"):
         got = adb.pull(f"{dev}/{name}", run_dir / name)

@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "testdata"))
-from anubee_host import cli, config, phonestate, setup as setupmod  # noqa: E402
+from anubee_host import cli, config, phonestate, run as runmod, setup as setupmod  # noqa: E402
 from anubee_host.config import LabConfig  # noqa: E402
 from phonesim import PKG, make_phone, make_tar  # noqa: E402
 
@@ -83,6 +83,7 @@ def setup_phone(**over):
         ("su", r"JAIL_OK", lambda c: "JAIL_OK\n" if st["jail_ok"] else "JAIL_FAIL\n"),
         ("su", r"cmd wifi", lambda c: st["wifi"].append(c) or "Connection initiated\n"),
         ("su", r"mkdir -p /data/adb/anubee-lab", lambda c: "OK\n" if st.get("mkdir_ok", True) else ""),
+        ("su", r"pgrep -f", lambda c: st.get("pgrep", "none\n")),
         ("su", r"test -e .*hotspot\.cred", lambda c: "y\n" if st.get("cred") else "n\n"),
         ("su", r"rm -f .*(off|hotspot\.cred)", ""),
         ("su", r"cat .*hotspot\.cred", ""),
@@ -161,6 +162,9 @@ def test_setup_installs_jail_and_boot_hook():
         check(any(m == "su" and "setsid" in c and "lab-net-boot.sh" in c for m, c in allc[i_hook:]),
               "watchdog started after the hook is installed")
         check("service.d" in out, "hint about the root manager running service.d")
+        starts = [c for m, c in allc if m == "su" and "setsid" in c and "lab-net-boot.sh" in c]
+        check(len(starts) == 1 and "LAB_NET_NO_RESET=1" in starts[0], f"watchdog started once without the lock reset: {starts}")
+        check(any("pgrep -f" in c and "ab-net-boot.sh" in c for m, c in allc), "checked for a running watchdog first")
         check(cfg.ssid == "labnet" and config.load(tmp / "lab.json").ssid == "labnet", "ssid saved to lab config")
         check(host.started == 1, "hotspot started once")
         check(phonestate.load_baseline(cfg.profile_dir) is not None, "baseline stored")
@@ -223,6 +227,15 @@ def test_setup_removes_cred_file_when_join_fails():
         rc, out, err, _, _ = run_setup(Path(d), f, answers(YES))
         check(rc != 0 and any("rm -f" in c and "hotspot.cred" in c for c in f.calls_of("su")),
               f"cred file removed in finally: {rc}")
+
+
+def test_setup_does_not_start_a_second_watchdog():
+    with tempfile.TemporaryDirectory() as d:
+        f = setup_phone()
+        f.st["pgrep"] = "4242\n"
+        rc, out, err, _, _ = run_setup(Path(d), f, answers(YES))
+        check(rc == 0 and not any("setsid" in c and "lab-net-boot.sh" in c for c in f.calls_of("su")),
+              f"a running watchdog is left alone: {rc}")
 
 
 def test_setup_stops_when_lab_dir_cannot_be_created():
@@ -424,7 +437,7 @@ PX = "/data/system/device_policies.xml"
 
 
 def admin_phone(policy=POLICY, admin=ADMIN, abx=False, tools=True, dpm_ok_on=None, stage_rc=0, cat_new_ok=True,
-                corrupt_mv=False, quarantine_ok=True):
+                corrupt_mv=0, quarantine_ok=True, restorecon_ok=True, bad_readback=False):
     """A phone where dpm cannot remove a non-test admin (unless dpm_ok_on says which dpm call works); the
     policy-file edit plus a reboot does. A tiny fs sim answers the file commands for device_policies.xml."""
     f = dirty_phone(admins=[f"ComponentInfo{{{admin}}}"] if admin else [])
@@ -480,10 +493,11 @@ def admin_phone(policy=POLICY, admin=ADMIN, abx=False, tools=True, dpm_ok_on=Non
     def mv(cmd):
         a, b = paths(cmd)[:2]
         st["moves"] += 1
-        fs[b] = b"corrupt" if corrupt_mv else fs.pop(a)
-        if corrupt_mv:
+        if st["moves"] <= int(corrupt_mv):
+            fs[b] = b"corrupt"
             fs.pop(a)
         else:
+            fs[b] = fs.pop(a)
             st["edited"] = True
         return "OK\n"
 
@@ -508,7 +522,7 @@ def admin_phone(policy=POLICY, admin=ADMIN, abx=False, tools=True, dpm_ok_on=Non
 
     def xml2abx(cmd):
         a, b = paths(cmd)[:2]
-        fs[b] = b"ABX" + fs[a]
+        fs[b] = b"ABX" + (fs[a].replace(b"flags", b"flagz") if bad_readback else fs[a])
         return "OK\n"
 
     def stage(cmd, data=None):
@@ -531,7 +545,7 @@ def admin_phone(policy=POLICY, admin=ADMIN, abx=False, tools=True, dpm_ok_on=Non
         ("su", r"^chown ", "OK\n"),
         ("su", r"^sha256sum ", sha),
         ("su", r"^mv ", mv),
-        ("su", r"^restorecon ", ""),
+        ("su", r"^restorecon ", lambda c: "OK\n" if restorecon_ok else ""),
         ("su", r"^rm -f .*device_policies", rm),
         ("exec_in", r"device_policies\.xml\.edit", lambda c: (fs.__setitem__(PX + ".edit", f._last_in()) or stage_rc)),
         ("shell", r"getprop sys\.boot_completed", "1\n"),
@@ -662,10 +676,77 @@ def test_clean_policy_write_interrupted_leaves_original():
             check(sorted(f.st["fs"]) == sorted([PX, PX + ".anubee-bak"]) or sorted(f.st["fs"]) == [PX],
                   f"{kw}: .new/.edit removed: {sorted(f.st['fs'])}")
             check(not any(c.startswith("reboot") for c in f.calls_of("su")), f"{kw}: no reboot")
-        f = admin_phone(corrupt_mv=True)
+        f = admin_phone(corrupt_mv=1)
         rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
         check(rc == 5 and policy_xml(f) == POLICY.encode() and not any(c.startswith("reboot") for c in f.calls_of("su")),
               f"hash mismatch after the move: backup restored, no reboot: {rc} {policy_xml(f)[:30]!r}")
+
+
+def test_clean_restore_that_does_not_verify_is_loud():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = admin_phone(corrupt_mv=99)
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        check(rc == 5 and "MANUAL RECOVERY" in err and PX + ".anubee-bak" in err, f"loud manual recovery: {rc} {err}")
+        check(not any(c.startswith("reboot") for c in f.calls_of("su")), "no reboot")
+        su = f.calls_of("su")
+        check(sum(c.startswith("mv ") for c in su) == 2 and any(c.startswith("cp -p") and "anubee-bak" in c.split("&&")[0]
+              and ".new" in c for c in su), "restore mirrors the forward path (cp -p bak .new, mv)")
+        f = admin_phone(corrupt_mv=1)
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        check("MANUAL" not in err and "restored and verified" in err and policy_xml(f) == POLICY.encode(),
+              f"verified restore says so: {err}")
+
+
+def test_clean_restorecon_failure_is_loud_rc5():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = admin_phone(restorecon_ok=False)
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        check(rc == 5 and "restorecon" in err, f"restorecon failure -> loud + 5: {rc} {err}")
+
+
+def test_clean_abx_bad_readback_blocks_the_move():
+    with tempfile.TemporaryDirectory() as d:
+        cfg = lab(Path(d))
+        clean_baseline(Path(d), cfg)
+        f = admin_phone(abx=True, bad_readback=True)
+        rc, out, err = run_clean(cfg, f, ask=answers({"reboot": "y"}))
+        check(rc == 5 and f.st["moves"] == 0 and ADMIN.encode() in policy_xml(f), f"readback mismatch: no move: {rc} {err}")
+
+
+def test_stop_tracer_checks_comm_before_signalling():
+    cfg = LabConfig()
+    f = make_phone()
+    f.st.update(alive=True, started=True, comm="other")      # the pidfile's pid now belongs to something else
+    stuck = runmod.stop_tracer(f, cfg, Clock())
+    sig = [c for c in f.calls_of("su") if "kill -INT" in c and "/proc/" in c]
+    check(len(sig) == 1 and sig[0].index("/proc/$p/comm") < sig[0].index("'mark' 'stop'") < sig[0].index("kill -INT"),
+          f"one command: comm check, then mark, then kill: {sig}")
+    check("= anubee" in sig[0], "compares comm to anubee")
+    check(f.st["alive"] and stuck, "stale pidfile: nothing signalled, pidof decides (still running -> stuck)")
+    check(not any("kill -0" in c for c in f.calls_of("su")), "no waiting on a stale pid")
+    f = make_phone()
+    f.st.update(alive=True, started=True)
+    stuck = runmod.stop_tracer(f, cfg, Clock())
+    check(not f.st["alive"] and not stuck, "a real anubee pid: normal stop")
+
+
+def test_collect_run_dir_is_private():
+    with tempfile.TemporaryDirectory() as d:
+        os.umask(0o022)
+        f = make_phone()
+        cfg = LabConfig()
+        rd = Path(d) / "new" / "run"
+        runmod.collect_run(f, cfg, rd, d, [], lambda m: None, [])
+        check((rd.stat().st_mode & 0o777) == 0o700, f"new run dir 0700: {oct(rd.stat().st_mode)}")
+        old = Path(d) / "old"
+        old.mkdir(mode=0o755)
+        os.chmod(old, 0o755)
+        runmod.collect_run(f, cfg, old, d, [], lambda m: None, [])
+        check((old.stat().st_mode & 0o777) == 0o700, "existing run dir chmod 0700")
 
 
 def test_clean_survives_sigkill_collects_nothing():
@@ -778,6 +859,9 @@ def main():
     test_setup_never_echoes_key()
     test_setup_removes_cred_file_when_join_fails()
     test_setup_stops_when_lab_dir_cannot_be_created()
+    test_setup_does_not_start_a_second_watchdog()
+    test_stop_tracer_checks_comm_before_signalling()
+    test_collect_run_dir_is_private()
     test_setup_removes_stale_credential_file()
     test_setup_rejects_ipv6_lab_ip()
     test_setup_jail_failure_stops_before_join()
@@ -797,6 +881,9 @@ def main():
     test_clean_dpm_success_uninstalls_without_reboot()
     test_clean_abx_policy_converted_and_edited()
     test_clean_policy_write_interrupted_leaves_original()
+    test_clean_restore_that_does_not_verify_is_loud()
+    test_clean_restorecon_failure_is_loud_rc5()
+    test_clean_abx_bad_readback_blocks_the_move()
     test_clean_survives_sigkill_collects_nothing()
     test_clean_no_rm_when_phone_unreachable()
     test_clean_error_is_a_clear_exit()

@@ -489,6 +489,20 @@ def test_boot_clears_lock_and_applies_jail():
     e.close()
 
 
+def test_boot_lock_reset_only_on_a_real_boot():
+    e = Env()
+    hold_lock(e, os.getpid())  # a live holder on a running phone (setup starting the watchdog)
+    boot(e, LAB_LOCK_WAIT="0", LAB_NET_NO_RESET="1")
+    check(os.path.isdir(os.path.join(e.dir, "lock")) and e.logtext() == "",
+          "LAB_NET_NO_RESET=1: the live lock is left alone and nothing is applied under it")
+    e.close()
+    e = Env()
+    hold_lock(e, os.getpid())
+    boot(e, LAB_LOCK_WAIT="0")
+    check(e.net("check").returncode == 0, "without it the boot script still clears the lock")
+    e.close()
+
+
 def test_live_holder_is_waited_for():
     import time
     e = Env()

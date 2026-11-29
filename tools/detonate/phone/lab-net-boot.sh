@@ -14,8 +14,9 @@ tick() {
     return 0
 }
 
-# a lock file from before the reboot can only be stale (pid reuse would fool kill -0)
-rm -rf $D/lock
+# a lock file from before the reboot can only be stale (pid reuse would fool kill -0); setup sets
+# LAB_NET_NO_RESET=1 when it starts the watchdog on a running phone, where a lock may be live
+[ "$LAB_NET_NO_RESET" = 1 ] || rm -rf $D/lock
 if [ "$LAB_NET_ONCE" = 1 ]; then
     tick
 else

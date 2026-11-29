@@ -134,7 +134,8 @@ def test_marks_wrap_every_action():
             if "am start" in c:
                 check("'mark' 'launch'" in text[i - 1], f"launch mark right before am start: {text[i-1]}")
             if "kill -INT" in c:
-                check("'mark' 'stop'" in text[i - 1], "stop mark right before SIGINT")
+                check("'mark' 'stop'" in c and c.index("'mark' 'stop'") < c.index("kill -INT"),
+                      "stop mark comes right before SIGINT in the same phone command")
         for k in ("overlay", "storage", "runtime", "notif", "a11y"):
             b = next(i for i, c in enumerate(text) if f"'grant-begin:{k}'" in c)
             e = next(i for i, c in enumerate(text) if f"'grant-end:{k}'" in c)

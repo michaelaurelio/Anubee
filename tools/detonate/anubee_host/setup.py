@@ -135,10 +135,13 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         adb.su("mkdir -p /data/adb/service.d")
         _push(adb, boot, HOOK_PATH, "755")
         # run the watchdog now (detached: su stays attached to its child otherwise)
-        th = threading.Thread(target=lambda: adb.su(
-            f"cd / && setsid sh {LAB_DIR}/lab-net-boot.sh > /dev/null 2>&1 < /dev/null &"), daemon=True)
-        th.start()
-        th.join(START_JOIN)
+        # only if none runs ('[l]' keeps pgrep from matching its own shell); never the boot-time lock reset
+        if adb.su("pgrep -f '[l]ab-net-boot.sh' || echo none").strip() == "none":
+            th = threading.Thread(target=lambda: adb.su(
+                f"cd / && LAB_NET_NO_RESET=1 setsid sh {LAB_DIR}/lab-net-boot.sh > /dev/null 2>&1 < /dev/null &"),
+                daemon=True)
+            th.start()
+            th.join(START_JOIN)
     except (OSError, RuntimeError) as e:
         print(f"setup: {e}", file=sys.stderr)
         return 1
@@ -389,50 +392,70 @@ def _ok(adb, cmd) -> bool:
     return adb.su(cmd + " && echo OK").strip().splitlines()[-1:] == ["OK"]
 
 
-def _edit_policy(adb, comp) -> str | None:
+def _edit_policy(adb, comp):
     """Remove comp's <admin> from the policy file. Text or ABX (converted with abx2xml/xml2abx when the phone
-    has them, else refused). Atomic: the edit is built in <file>.new (a cp -p copy, so owner and mode carry
-    over) and mv'd over the original, verified by hash; the original is only ever replaced whole.
-    Returns None when edited, else why it was left alone."""
+    has them, else refused; the ABX result is converted back and compared with the staged text). Atomic: built
+    in <file>.new (a cp -p copy, so owner and mode carry over), mv'd over the original, verified by hash.
+    Returns (why, warn): why is None when edited, else why it was left alone; warn is a loud problem to print."""
     q, P = sh_quote, POLICY_XML
-    new, edit, txt, bak = P + ".new", P + ".edit", P + ".txt", P + ".anubee-bak"
+    new, edit, txt, bak, chk = P + ".new", P + ".edit", P + ".txt", P + ".anubee-bak", P + ".chk"
     magic = adb.su(f"head -c 3 {q(P)}").strip()
     abx = magic.startswith("ABX")
     if abx:
         if adb.su("command -v abx2xml && command -v xml2abx && echo OK").strip().splitlines()[-1:] != ["OK"]:
-            return "the policy file is binary (ABX) and abx2xml/xml2abx are not on the phone: left alone"
+            return "the policy file is binary (ABX) and abx2xml/xml2abx are not on the phone: left alone", None
     elif not magic.startswith("<"):
-        return f"the policy file is in an unknown format ({magic!r}): left alone"
+        return f"the policy file is in an unknown format ({magic!r}): left alone", None
     try:
         if abx:
             if not _ok(adb, f"abx2xml {q(P)} {q(txt)}"):
-                return "abx2xml could not convert the policy file: left alone"
+                return "abx2xml could not convert the policy file: left alone", None
         xml = adb.su(f"cat {q(txt if abx else P)}")
         out, why = _admin_policy_edit(xml, comp)
         if out is None:
-            return why
+            return why, None
         if not _ok(adb, f"cp -p {q(P)} {q(bak)}"):
-            return f"could not back up {P}"
+            return f"could not back up {P}", None
         if adb.exec_in("su -c " + q(f"cat > {q(edit)}"), io.BytesIO(out.encode())) != 0:
-            return "could not stage the edited policy file: original untouched"
+            return "could not stage the edited policy file: original untouched", None
         if abx:
             built = _ok(adb, f"xml2abx {q(edit)} {q(new)}")
         else:
             built = _ok(adb, f"cp -p {q(P)} {q(new)} && cat {q(edit)} > {q(new)}")
         if not built or not _ok(adb, f"chown $(stat -c %u:%g {q(P)}) {q(new)} && chmod $(stat -c %a {q(P)}) {q(new)}"):
-            return "could not build the new policy file: original untouched"
+            return "could not build the new policy file: original untouched", None
         h = _sha(adb, new)
         if h is None or (not abx and h != hashlib.sha256(out.encode()).hexdigest()):
-            return "the new policy file does not match what was staged: original untouched"
+            return "the new policy file does not match what was staged: original untouched", None
+        if abx:    # the binary form must read back as exactly what was staged
+            if not _ok(adb, f"abx2xml {q(new)} {q(chk)}"):
+                return "the new binary policy file could not be read back: original untouched", None
+            try:
+                same = ET.tostring(ET.fromstring(adb.su(f"cat {q(chk)}"))) == ET.tostring(ET.fromstring(out))
+            except ET.ParseError:
+                same = False
+            if not same:
+                return "the new binary policy file does not read back as the staged text: original untouched", None
         if not _ok(adb, f"mv {q(new)} {q(P)}"):
-            return "could not move the new policy file into place: original untouched"
-        adb.su(f"restorecon {q(P)}")
+            return "could not move the new policy file into place: original untouched", None
+        ctx_ok = _ok(adb, f"restorecon {q(P)}")
         if _sha(adb, P) != h:
-            adb.su(f"cat {q(bak)} > {q(P)}")
-            return f"the policy file did not verify after the move (restored the backup {bak})"
-        return None
+            # mirror of the forward path: cp -p backup to .new, mv, restorecon, verify against the backup
+            hb = _sha(adb, bak)
+            back = (hb is not None and _ok(adb, f"cp -p {q(bak)} {q(new)}") and _ok(adb, f"mv {q(new)} {q(P)}")
+                    and _ok(adb, f"restorecon {q(P)}") and _sha(adb, P) == hb)
+            if back:
+                return "the policy file did not verify after the move; the backup was restored and verified", None
+            msg = (f"MANUAL RECOVERY NEEDED: {P} did not verify after the move and restoring {bak} did not verify "
+                   f"either; check {P} against {bak} by hand before rebooting")
+            print("clean: " + msg, file=sys.stderr)
+            return msg, msg
+        if not ctx_ok:
+            return None, (f"restorecon failed on {P}: its SELinux label may be wrong; the phone may misbehave "
+                          f"after a reboot (backup at {bak})")
+        return None, None
     finally:
-        adb.su(f"rm -f {q(new)} {q(edit)} {q(txt)}")
+        adb.su(f"rm -f {q(new)} {q(edit)} {q(txt)} {q(chk)}")
 
 
 def remove_admin_root(adb, comp, say=_say):
@@ -447,9 +470,12 @@ def remove_admin_root(adb, comp, say=_say):
     qw = phonestate.quarantine(adb, pkg)        # checks the reply: a package that stayed enabled is refused
     if qw:
         return "refused", f"{comp}: " + "; ".join(qw)
-    why = _edit_policy(adb, comp)
+    why, warn = _edit_policy(adb, comp)
     if why:
         return "refused", f"{comp}: {why}"
+    if warn:
+        print(f"clean: WARNING: {warn}", file=sys.stderr)
+        return "edited", warn
     say(f"removed the admin entry for {comp} from the policy file (backup at {POLICY_XML}.anubee-bak)")
     return "edited", ""
 
@@ -560,6 +586,8 @@ def _clean(cfg, adb, ask, discard, clock) -> int:
             via_dpm = True
         elif status == "edited":
             edited.append(a)
+            if msg:             # edited, but with a loud problem (e.g. restorecon failed)
+                rc = 5
         else:
             warnings.append(msg)
     if via_dpm:

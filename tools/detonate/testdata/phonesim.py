@@ -119,6 +119,7 @@ def make_phone(**over):
         ("su", r"pm disable-user", lambda c: "Package new state: disabled-user\n"),
         ("su", r"pm install", install),
         ("su", r"test -e .*run\.jsonl", lambda c: "y\n" if st["leftover"] else "n\n"),
+        ("su", r"/proc/\$p/comm", lambda c: (kill_int(c) or "y\n") if st["pidfile"] and st.get("comm", "anubee") == "anubee" else "n\n"),
         ("su", r"test -s .*anubee\.pid", lambda c: "y\n" if st["pidfile"] else "n\n"),
         ("su", r"mkdir -p", ""),
         ("su", r"rm -f .*s\.apk", ""),

@@ -2361,8 +2361,18 @@ flowchart LR
 ```
 
 1. **No-uplink Wi-Fi.** The phone joins a network that has no route to the
-   internet (the Windows hotspot with no shared connection, or a router with the
-   WAN cable out). This layer alone covers the window before the jail is up.
+   internet (the Windows hotspot sharing an unplugged connection, or a router with
+   the WAN cable out). This layer alone covers the window before the jail is up,
+   so it is proven rather than assumed, by the fatal `no uplink` check that
+   setup and `check` both run. Windows mode: `hotspot.ps1 uplink` finds the
+   connection profile the hotspot shares from (the one named `Ethernet`, the
+   same lookup `start` uses) and reads its `GetNetworkConnectivityLevel()`; only
+   `None` or `LocalAccess` passes. `InternetAccess`, `ConstrainedInternetAccess`,
+   no profile, extra output or any unclear answer refuses. Router mode: nothing
+   on the computer can see the router's WAN, so setup asks once for a typed `yes`
+   ("the router has no WAN/internet cable") and stores `router_attested: true`
+   plus `router_attested_at` in `lab.json`; `check` prints it as the `no uplink`
+   line and refuses when it is missing.
 2. **Phone jail** (`phone/lab-net.sh`, installed under `/data/adb/anubee-lab`).
    Every DNS and TCP packet leaving on Wi-Fi is redirected (DNAT) to fakenet on
    the lab address; everything else, on every interface except loopback and for
@@ -2402,6 +2412,7 @@ with no further phone calls.
 | `mobile_data` | no `mobile_data*` setting is on |
 | `bluetooth` | `bluetooth_on` is off |
 | `tethering`, `usb tethering` | no Wi-Fi or USB tethering, and `sys.usb.config` readable without rndis/ncm |
+| `no uplink` | Windows: the hotspot's source connection reports `None` or `LocalAccess`; router: the setup attestation is stored |
 | `hotspot` | the lab address is up (started if not; skipped in router mode) |
 | `fakenet` | listening on the lab address (started if not) |
 | `wifi` | connected to the configured SSID with the supplicant COMPLETED |
@@ -2468,7 +2479,11 @@ missing or unreadable device layer is a warning and the base alone is used.
 
 **`setup`** (interactive; safe to re-run):
 
-1. Checks the host tools; asks for the SSID and hotspot mode; saves `lab.json`.
+1. Checks the host tools (including `keytool`); asks for the SSID and hotspot
+   mode; in Windows mode finds the Windows python with `where.exe python` and
+   asks you to confirm or type a path (`python_win`); in router mode asks for
+   the no-WAN attestation; refuses unless the `no uplink` check passes; saves
+   `lab.json`. All of this happens before the phone is touched.
 2. Creates `/data/adb/anubee-lab` (0700), pushes the phone `anubee`, the jail
    scripts, `lab.conf` and the boot hook, and starts the watchdog if none runs.
 3. Clears the off-flag and turns the jail on, verifying it. **It will not join
@@ -2480,7 +2495,11 @@ missing or unreadable device layer is a warning and the base alone is used.
    starter output, or a hidden prompt, stores it (0600), and joins.
 6. Runs the preflight; lists any root-manager or hooking apps on the phone that
    a sample could look for and asks to continue; optionally stores a keystore
-   password (for re-signing) and a MalwareBazaar key; offers `relearn`.
+   password (for re-signing) and a MalwareBazaar key; creates the lab keystore
+   once if it is missing (`keytool -genkeypair`, alias `lab`, RSA 2048, the
+   stored keystore password or the lab default passed through the environment,
+   never argv, file 0600); offers `relearn`. An unclear reply to the check for
+   a running watchdog is warned about, and no second one is started.
 
 **`relearn [PKG...]`** requires a passing preflight, a baseline and a clean phone.
 It traces up to four preinstalled launcher apps (or the packages you name; apps
@@ -2519,6 +2538,22 @@ phone differs from the baseline afterwards.
 - **Sample handling.** Encrypted at rest (archive password `infected`),
   extracted only into a temp directory, size/member/symlink limits, never run on
   the computer; an already-installed package is never replaced.
+- **Evidence comes out through `su`.** The work dir is root-only, so run.jsonl,
+  its marks and console.log are streamed with `su -c cat` over `adb exec-out`
+  (a plain `adb pull` runs as shell and cannot read them). The exit status must
+  be 0 and the byte count must equal the phone's own `wc -c`; an unclear reply
+  counts as a failed collection.
+- **The phone snapshot** covers third-party packages, device admins,
+  accessibility services, notification listeners, the default SMS and home
+  roles, and overlay-permission apps. It does not cover every setting
+  (install-unknown-apps, saved Wi-Fi, private DNS). An empty package list is
+  believed only when the full package list answers; otherwise the state is
+  unknown and the phone is never reported clean.
+- **A different Android release.** If the phone's release differs from the base
+  noise profile's, the run records `warn=` in `meta.txt` and prints a warning:
+  the system's own calls may show up as findings.
+- **Dropped payloads** are kept unencrypted (0600, in a 0700 run dir) on the
+  computer; keep the runs directory on an encrypted volume.
 - **Collect before delete.** The work dir is removed only after a verified
   collection; on failure the sample is stopped and disabled and the evidence stays.
 - **Stop always runs** for a launched tracer, and the phone is verified against

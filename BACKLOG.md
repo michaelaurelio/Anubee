@@ -327,6 +327,14 @@ describes the code (EPIC H), not the downstream doc/UX follow-ups tracked here.
   cable.
 - Not built (1c): batch runs, MalwareBazaar fetch, victim play.
 - fakenet has no per-client cap (one shared 256 cap).
+- Dropped payloads are stored unencrypted (0600) on the computer; consider an
+  encrypted-at-rest option for `runs/*/payloads`.
+- Router mode with fakenet run inside WSL under default NAT networking may fail
+  to bind `lab_ip` (the router's LAN address is not on the WSL interface); use
+  mirrored networking or run fakenet on Windows.
+- The phone snapshot covers packages, admins, accessibility, notification
+  listeners, roles and overlays, but not every setting (install-unknown-apps,
+  saved Wi-Fi, private DNS).
 
 ### Run view: upstream follow-ups from the Desktop Run tab — 2026-11-29
 

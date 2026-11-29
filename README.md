@@ -134,9 +134,9 @@ To read an `anubee mod` run as one page (what the sample did, in order, with the
 
 **You need**
 
-- Host tools on your computer: `adb`, `aapt`, `apksigner`, `zipalign`, `7z`, `python3` (3.10 or newer, standard library only). Setup tells you what is missing.
+- Host tools on your computer: `adb`, `aapt`, `apksigner`, `zipalign`, `7z`, `keytool` (JRE; setup uses it once to create the lab signing keystore), `python3` (3.10 or newer, standard library only). Setup tells you what is missing. In Windows hotspot mode setup also finds the Windows python (`where.exe python`) that runs the fake internet and asks you to confirm it.
 - A rooted lab phone with nothing you care about on it, a built `build/anubee`, and USB debugging on. No SIM, mobile data off, Bluetooth off, no tethering.
-- A Wi-Fi network with **no uplink**: the Windows mobile hotspot (the tool starts it from WSL) with no shared internet connection, or your own router with the WAN cable unplugged (`hotspot_mode` `router`). The phone also carries a firewall jail that blocks every interface but loopback, so a sample talks only to a fake internet on your computer.
+- A Wi-Fi network with **no uplink**: the Windows mobile hotspot (the tool starts it from WSL) with no shared internet connection, or your own router with the WAN cable unplugged (`hotspot_mode` `router`). The tool proves it instead of trusting it. Windows mode: setup and `check` refuse unless the connection the hotspot shares from reports no internet (`None` or `LocalAccess`; anything else, or an unclear answer, is a refusal). Router mode: the tool cannot see the router, so setup asks you once to type `yes` that the router has no WAN/internet cable and stores that, with the time, in `lab.json`; `check` refuses without it. The phone also carries a firewall jail that blocks every interface but loopback, so a sample talks only to a fake internet on your computer.
 
 **The flow**
 

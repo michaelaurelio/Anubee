@@ -149,6 +149,8 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
     # 2. lab network settings
     print("setup: press Enter to keep the [default] value")
     ssid = ask(f"hotspot SSID [{cfg.ssid}]: ").strip() or cfg.ssid
+    print("setup: hotspot mode: 'windows' (recommended on Windows/WSL; uses Windows Mobile Hotspot) "
+          "or 'router' (dedicated router with WAN cable unplugged)")
     mode = ask(f"hotspot mode (windows/router) [{cfg.hotspot_mode}]: ").strip().lower() or cfg.hotspot_mode
     if not ssid or "\n" in ssid or "\0" in ssid:
         print("setup: an SSID is required", file=sys.stderr)
@@ -238,12 +240,14 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         phonestate.save_baseline(cfg.profile_dir, snap)
         _say("baseline of the clean phone stored")
     else:
+        _say("checking phone state against baseline...")
         clean, issues = phonestate.is_clean(adb, baseline)
         if not clean:
             print("setup: the phone differs from the stored baseline (" + "; ".join(issues) +
                   "); not joining Wi-Fi. Run anubee detonate clean first.", file=sys.stderr)
             return 1
     # 7. hotspot, credential, join
+    _say(f"starting {mode} hotspot...")
     out = host.start_hotspot()
     cred = config.read_secret("hotspot", cfg.profile_dir) or _parse_cred(out if isinstance(out, str) else "")
     if not cred:
@@ -252,6 +256,7 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         print("setup: no hotspot password given", file=sys.stderr)
         return 1
     config.store_secret("hotspot", cred, cfg.profile_dir)
+    _say(f"joining lab Wi-Fi ({ssid})...")
     try:
         _join_wifi(adb, ssid, cred)
     except Exception as e:  # noqa: BLE001
@@ -259,6 +264,7 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         return 1
     sleep(8)
     # 8. check
+    _say("verifying lab isolation...")
     if check(adb, cfg, host) != 0:
         print("setup: the lab check failed after the join", file=sys.stderr)
         return 1

@@ -262,12 +262,14 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
     with tempfile.TemporaryDirectory(prefix="anubee-detonate-") as tmpd:
         tmp = Path(tmpd)
         # 3. prepare (host only; the sample is extracted into tmp and nowhere else)
+        print("[detonate] preparing sample...", flush=True)
         try:
             prep = sample_mod.prepare(sample, tmp, password, runner=runner, samples_dir=samples_dir,
                                       keystore=cfg.keystore, ks_pass=ks_pass)
         except sample_mod.SampleError as e:
             raise DetonateFailed(2, f"sample refused: {e}")
         # 4. before
+        print("[detonate] snapshotting phone state and installing...", flush=True)
         before = phonestate.snapshot(adb)
         if prep.pkg and f"package:{prep.pkg}" in before["packages"]:
             raise DetonateFailed(4, f"{prep.pkg} is already on the phone: refusing to replace it")

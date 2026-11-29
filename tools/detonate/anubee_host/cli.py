@@ -13,7 +13,7 @@ HELP_TEXT = ("run a suspicious app safely on the lab phone and get a timeline pa
 RESERVED = ("setup", "check", "report", "clean", "relearn", "batch")
 COMMANDS = ("anubee detonate setup                 one-time lab install: jail, baseline, Wi-Fi join\n"
             "anubee detonate check                 verify the lab is isolated\n"
-            "anubee detonate SAMPLE                run one sample (path to .zip/.apk, or a 64-hex sha256)\n"
+            "anubee detonate SAMPLE                run one sample (.apk/.zip path, or 64-hex sha256 cached in ~/anubee-lab/samples/)\n"
             "anubee detonate report RUN_DIR        rebuild a run's report page\n"
             "anubee detonate clean [--discard]     bring the phone back to the clean baseline\n"
             "anubee detonate relearn [PKG...]      learn the device noise layer\n"
@@ -102,7 +102,10 @@ def forward(args, adb) -> int:
 def _usage():
     print("usage: anubee detonate COMMAND | SAMPLE [--family NAME] [--minutes N] [--no-grant]")
     print("\ncommands:\n  " + COMMANDS.replace("\n", "\n  "))
-    print("\nSAMPLE is a path or a 64-hex sha256; a file named like a command needs a path prefix (./check)")
+    print("\nSAMPLE is a path to a .apk/.zip, or a 64-hex sha256 cached in ~/anubee-lab/samples/"
+          " (hash lookup requires a MalwareBazaar key/cache; pass a file path if you have a local file)."
+          "\n--family is optional (defaults to 'unknown' when the malware family is not yet known)."
+          "\nA file named like a command needs a path prefix (./check).")
     print("\nexit codes: 0 ok; 2 usage or sample refused; 3 preflight failed; 4 phone not clean or not ready"
           " before the run;\n  5 phone not clean after cleanup; 6 collect failed (run kept on the phone,"
           " sample disabled);\n  7 run error; 130 interrupted (stopped, collected and cleaned)."

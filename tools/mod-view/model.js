@@ -153,11 +153,18 @@ var AnubeeModView = (function () {
     return NEVER || NEVER_FALLBACK;
   }
   function inList(l, v) { return Array.isArray(l) && l.indexOf(v) >= 0; }
-  // a prefix matches whole words: "su" is "su" or "su -c x", not "sudo"; one ending in
-  // punctuation ("/proc/", "getprop ro.") matches anything that starts with it
-  function prefixHit(p, key) {
+  // an exec prefix matches whole words: "su" is "su" or "su -c x", not "sudo"; one ending in
+  // punctuation ("getprop ro.") matches anything that starts with it
+  // exec: the first word is compared by its basename, so /system/xbin/su -c id is "su -c id";
+  // every other section matches a plain prefix (the classifier's own rule for props)
+  function prefixHit(p, key, exec) {
     if (typeof p !== 'string' || !p || key.slice(0, p.length) !== p) return false;
-    return /[^A-Za-z0-9_]$/.test(p) || key.length === p.length || /\s/.test(key.charAt(p.length));
+    if (!exec) return true;
+    return /[^A-Za-z0-9_]$/.test(p) || key.length === p.length || /[ \t\n\r]/.test(key.charAt(p.length));
+  }
+  function execKey(key) {
+    var m = /^([^ \t\n\r]*)([\s\S]*)$/.exec(key);
+    return m[1].slice(m[1].lastIndexOf('/') + 1) + m[2];
   }
   function neverHidden(section, key) {
     var n = neverList();
@@ -165,7 +172,8 @@ var AnubeeModView = (function () {
     if (n.keys && has(n.keys, section) && inList(n.keys[section], key)) return true;
     if (section === 'prop' && inList(n.props, key)) return true;
     var ps = n.prefixes && has(n.prefixes, section) ? n.prefixes[section] : null;
-    return Array.isArray(ps) && ps.some(function (p) { return prefixHit(p, key); });
+    var k = section === 'exec' ? execKey(key) : key;
+    return Array.isArray(ps) && ps.some(function (p) { return prefixHit(p, k, section === 'exec'); });
   }
 
   function isNoise(prof, section, key) {

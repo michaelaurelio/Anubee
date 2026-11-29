@@ -83,5 +83,60 @@
   "section": "dexload",
   "key": "x y /data/z.dex",
   "never": true
+ },
+ {
+  "section": "prop",
+  "key": "persist.magisk.hide",
+  "never": true
+ },
+ {
+  "section": "prop",
+  "key": "init.svc.qemu-props",
+  "never": true
+ },
+ {
+  "section": "prop",
+  "key": "init.svc.goldfish",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "/system/xbin/su -c id",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "/sbin/su",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "/system/bin/which su",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "/data/x/sudo",
+  "never": false
+ },
+ {
+  "section": "exec",
+  "key": "/data/x/sudo su",
+  "never": false
+ },
+ {
+  "section": "exec",
+  "key": "su\t-c x",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "su\n-c x",
+  "never": true
+ },
+ {
+  "section": "exec",
+  "key": "su\u00a0x",
+  "never": false
  }
 ]

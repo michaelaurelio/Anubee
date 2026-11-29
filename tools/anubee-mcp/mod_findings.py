@@ -179,12 +179,25 @@ def _never_list():
     return _never_hide
 
 
-def _prefix_hit(p, key):
-    """Whole words: "su" is "su" or "su -c x", not "sudo"; a prefix ending in
-    punctuation ("/proc/") matches anything that starts with it."""
+_WS = " \t\n\r"
+
+
+def _exec_key(key):
+    """The first word by its basename: /system/xbin/su -c id is "su -c id"."""
+    i = 0
+    while i < len(key) and key[i] not in _WS:
+        i += 1
+    return key[:i].rsplit("/", 1)[-1] + key[i:]
+
+
+def _prefix_hit(p, key, exec_=False):
+    """exec: whole words ("su" is "su" or "su -c x", not "sudo"; a prefix ending
+    in punctuation matches any continuation). Other sections: plain prefix."""
     if not isinstance(p, str) or not p or not key.startswith(p):
         return False
-    return not (p[-1].isalnum() or p[-1] == "_") or len(key) == len(p) or key[len(p)].isspace()
+    if not exec_:
+        return True
+    return not (p[-1] in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") or len(key) == len(p) or key[len(p)] in _WS
 
 
 def never_hidden(section, key):
@@ -195,7 +208,8 @@ def never_hidden(section, key):
         return True
     if section == "prop" and key in (n.get("props") or []):
         return True
-    return any(_prefix_hit(p, key) for p in (n.get("prefixes") or {}).get(section) or [])
+    k = _exec_key(key) if section == "exec" else key
+    return any(_prefix_hit(p, k, section == "exec") for p in (n.get("prefixes") or {}).get(section) or [])
 
 
 def is_noise(prof, section, key):

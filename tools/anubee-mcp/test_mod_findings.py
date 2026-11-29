@@ -502,7 +502,16 @@ def test_never_hide():
     with open(root, encoding="utf-8") as fh:
         src = fh.read()
     with open(os.path.join(TD, "..", "never-hide.json"), encoding="utf-8") as fh:
-        listed = set(json.load(fh)["props"])
+        nh = json.load(fh)
+    listed = set(nh["props"])
+    pre = set(nh["prefixes"].get("prop", []))
+    np_ = 0
+    for name in ("root_prefix", "emu_prefix"):
+        body = re.search(name + r"\[\] = \{([^}]*)\}", src).group(1)
+        for p in re.findall(r'"([^"]+)"', body):
+            np_ += 1
+            check(p in pre, f"never_hide prefixes match classifier: {p}")
+    check(np_ >= 15, "classifier prop prefixes were found")
     n = 0
     for name in ("root_exact", "emu_exact"):
         body = re.search(name + r"\[\] = \{([^}]*)\}", src).group(1)

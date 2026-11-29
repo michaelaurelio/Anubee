@@ -17,6 +17,26 @@
    "which su",
    "getprop ro.",
    "id"
+  ],
+  "prop": [
+   "persist.magisk.",
+   "ro.magisk.",
+   "init.svc.magisk",
+   "init.svc.ksud",
+   "ro.kernelsu.",
+   "persist.sys.xposed",
+   "qemu.",
+   "ro.kernel.qemu.",
+   "ro.boot.qemu.",
+   "init.svc.qemu",
+   "init.svc.goldfish",
+   "init.svc.ranchu",
+   "ro.genymotion.",
+   "ro.genyd.",
+   "init.svc.vbox86",
+   "ro.vbox",
+   "init.svc.ldinit",
+   "ro.memu."
   ]
  },
  "props": [

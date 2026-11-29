@@ -10,6 +10,11 @@ def merge_profiles(*profiles, name):
     layer's own min_apps; apps are the ordered union. A layer of another
     version raises ValueError."""
     apps, keys = [], {}
+
+    def num(x, what):
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
+            raise ValueError(f"{what} {x!r} is not a number")
+        return x
     for p in profiles:
         v = p.get("version")
         if isinstance(v, bool) or not isinstance(v, int) or v != PROFILE_VERSION:
@@ -17,8 +22,11 @@ def merge_profiles(*profiles, name):
         for a in p.get("apps") or []:
             if a not in apps:
                 apps.append(a)
-        need = p.get("min_apps", 1)
-        for k, n in (p.get("keys") or {}).items():
-            if n >= need:
+        need = num(p.get("min_apps", 1), "min_apps")
+        ks = p.get("keys", {})
+        if not isinstance(ks, dict):
+            raise ValueError("keys is not an object")
+        for k, n in ks.items():
+            if num(n, f"count of {k!r}") >= need:
                 keys[k] = 1
     return {"version": PROFILE_VERSION, "name": name, "apps": apps, "min_apps": 1, "keys": keys}

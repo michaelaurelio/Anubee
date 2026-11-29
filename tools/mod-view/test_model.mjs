@@ -1223,7 +1223,15 @@ test('never-hide: every root and emulator exact prop name in the classifier is l
   let c;
   try { c = readFileSync(path.join(here, '..', '..', 'src', 'modules', 'prop_read_classify.c'), 'utf8'); }
   catch (e) { t.skip('classifier source not found'); return; }
-  const listed = new Set(JSON.parse(data('../never-hide.json')).props);
+  const nh = JSON.parse(data('../never-hide.json'));
+  const listed = new Set(nh.props);
+  const listedPre = new Set(nh.prefixes.prop);
+  let np = 0;
+  for (const name of ['root_prefix', 'emu_prefix']) {
+    const body = c.match(new RegExp(name + '\\[\\] = \\{([^}]*)\\}'))[1];
+    for (const m of body.matchAll(/"([^"]+)"/g)) { np++; assert.ok(listedPre.has(m[1]), m[1]); }
+  }
+  assert.ok(np >= 15, String(np));
   let n = 0;
   for (const name of ['root_exact', 'emu_exact']) {
     const body = c.match(new RegExp(name + '\\[\\] = \\{([^}]*)\\}'))[1];

@@ -36,6 +36,19 @@ def test_merge_profiles():
             check(False, f"wrong version {bad.get('version')} should raise")
         except ValueError:
             check(True, "wrong version raises")
+    z = merge_profiles({"version": 1, "min_apps": 0, "keys": {"k": 0}}, name="n")
+    check(z["keys"] == {"k": 1} and z["apps"] == [], "min_apps 0 keeps every listed key")
+    check(merge_profiles({"version": 1, "keys": {"k": 1}}, name="n")["keys"] == {"k": 1}, "missing min_apps defaults to 1")
+    check(merge_profiles({"version": 1, "min_apps": 2}, name="n")["keys"] == {}, "missing keys is empty")
+    for bad in ({"version": 1, "keys": {"k": None}}, {"version": 1, "keys": {"k": "3"}}, {"version": 1, "keys": {"k": True}},
+                {"version": 1, "min_apps": "2", "keys": {}}, {"version": 1, "min_apps": None, "keys": {}}, {"version": 1, "keys": []}):
+        try:
+            merge_profiles(bad, name="n")
+            check(False, f"bad counts {bad} should raise")
+        except ValueError:
+            check(True, "non-numeric counts raise ValueError")
+        except Exception as e:
+            check(False, f"{bad} raised {type(e).__name__}, not ValueError")
     check(merge_profiles(name="empty")["keys"] == {}, "no layers is an empty profile")
 
 

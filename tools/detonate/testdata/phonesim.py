@@ -28,6 +28,7 @@ def make_phone(**over):
         "leftover": False, "alive": True, "stuck": False, "started": True,
         "files": {"run.jsonl": b'{"type":"x"}\n', "run.jsonl.marks": b"m\n", "console.log": b"stealthy: net\n"},
         "payloads": {"a.bin": b"payload"}, "tar_rc": 0, "state": "device", "pidfile": True, "grep_miss": 0, "uninstall_ok": True, "relaunch": False,
+        "cat_rc": {}, "wc_reply": {},
     }
     st.update(over)
 
@@ -77,12 +78,26 @@ def make_phone(**over):
         return None
 
     def pull(cmd):
-        m = re.search(r"/([^/ ]+) -> (.*)$", cmd)
-        if m.group(1) not in st["files"]:
-            return False
-        with open(m.group(2), "wb") as f:
-            f.write(st["files"][m.group(1)])
-        return True
+        # the work dir is root 0700 and adbd runs as shell: a plain adb pull of it can never succeed
+        return False
+
+    def cat_out(cmd):
+        m = re.search(r"cat '/data/local/tmp/lab/([^']+)'", cmd.replace("'\\''", "'"))
+        name = m.group(1) if m else ""
+        if name in st["cat_rc"]:
+            return (b"", st["cat_rc"][name])
+        if name not in st["files"]:
+            return (b"", 1)
+        return (st["files"][name], 0)
+
+    def wc(cmd):
+        m = re.search(r"wc -c < '/data/local/tmp/lab/([^']+)'", cmd)
+        name = m.group(1) if m else ""
+        if name in st["wc_reply"]:
+            return st["wc_reply"][name]
+        if name not in st["files"]:
+            return f"sh: can't open '{name}': No such file or directory\n"
+        return f"{len(st['files'][name])}\n"
 
     script = [
         ("shell", r"pm list packages -3", lambda c: "".join(p + "\n" for p in sorted(st["packages"]))),
@@ -136,6 +151,8 @@ def make_phone(**over):
         ("exec_in", r"go\.sh", 0),
         ("su", r"setsid", ""),
         ("pull", r".", pull),
+        ("exec_out", r"cat '", cat_out),
+        ("su", r"wc -c <", wc),
         ("exec_out", r"tar", lambda c: (make_tar(st["payloads"]), st["tar_rc"])),
     ]
     fake = FakeAdb(script)

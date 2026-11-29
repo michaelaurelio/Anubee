@@ -370,7 +370,7 @@ def test_clean_restores_baseline():
         ok, issues = phonestate.is_clean(f, phonestate.load_baseline(cfg.profile_dir))
         check(ok, f"phone matches baseline: {issues}")
         calls = [c for _, c in f.calls]
-        i_pull = next(i for i, c in enumerate(calls) if "run.jsonl ->" in c)
+        i_pull = next(i for i, c in enumerate(calls) if "cat '" in c and "run.jsonl'" in c)
         i_rm = next(i for i, c in enumerate(calls) if "rm -rf" in c)
         i_un = next(i for i, c in enumerate(calls) if "pm uninstall" in c)
         i_on = next(i for i, c in enumerate(calls) if "lab-net.sh" in c and " on" in c)
@@ -413,7 +413,7 @@ def test_clean_discard_is_explicit():
         f = dirty_phone(tar_rc=1)
         rc, out, err = run_clean(cfg, f, discard=True)
         calls = [c for _, c in f.calls]
-        check(rc == 0 and any("rm -rf" in c for c in calls) and not any("run.jsonl ->" in c for c in calls),
+        check(rc == 0 and any("rm -rf" in c for c in calls) and not any("cat '" in c and "run.jsonl'" in c for c in calls),
               f"--discard skips collect and deletes: {rc}")
 
 
@@ -759,7 +759,7 @@ def test_clean_survives_sigkill_collects_nothing():
         rc, out, err = run_clean(cfg, f)
         calls = [c for _, c in f.calls]
         check(rc == 6, f"tracer survives -9 -> 6: {rc} {err}")
-        check(not any("rm -rf" in c or "pm uninstall" in c for c in calls) and not any("run.jsonl ->" in c for c in calls),
+        check(not any("rm -rf" in c or "pm uninstall" in c for c in calls) and not any("cat '" in c and "run.jsonl'" in c for c in calls),
               "nothing collected, deleted or uninstalled")
         check(any("pm disable-user" in c for c in calls), "sample quarantined")
 

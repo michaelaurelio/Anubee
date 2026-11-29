@@ -100,7 +100,7 @@ def test_happy_path_and_phone_command_order():
         text = [c for _, c in calls]
         def idx(rx, start=0):
             return next(i for i in range(start, len(text)) if re.search(rx, text[i]))
-        order = [idx(r"pm install"), idx(r"go\.sh"), idx(r"am start"), idx(r"kill -INT"), idx(r"run\.jsonl.* ->"),
+        order = [idx(r"pm install"), idx(r"go\.sh"), idx(r"am start"), idx(r"kill -INT"), idx(r"cat .*run\.jsonl'"),
                  idx(r"pm uninstall"), idx(r"rm -rf")]
         check(order == sorted(order), f"install < start < launch < stop < collect < uninstall < rm: {order}")
         check(idx(r"pm list packages", idx(r"rm -rf")) > idx(r"rm -rf"), "verify snapshot after the phone dir was removed")
@@ -214,7 +214,7 @@ def test_interrupt_runs_full_stop():
         rd = err.run_dir
         text = w.cmds()
         check(marks_in(w.cmds("su")) == ["launch", "stop"], f"marks: {marks_in(w.cmds('su'))}")
-        for rx in (r"kill -INT", r"run\.jsonl.* ->", r"pm uninstall", r"rm -rf"):
+        for rx in (r"kill -INT", r"cat .*run\.jsonl'", r"pm uninstall", r"rm -rf"):
             check(any(re.search(rx, c) for c in text), f"{rx} happened")
         check(text.index(next(c for c in text if "rm -rf" in c)) < len(text) - 1, "verify ran after rm")
         check("interrupted=yes" in (rd / "meta.txt").read_text() and (rd / "report.html").exists(), "meta + report")
@@ -343,7 +343,7 @@ def test_anubee_stuck_after_sigint_keeps_everything():
         w = World(d, stuck=True)
         rd, err, stderr = w.go()
         check(isinstance(err, run.DetonateFailed) and err.code == 6, f"{err}")
-        check(not any("rm -rf" in c for c in w.cmds()) and not any("run.jsonl ->" in c for c in w.cmds()), "nothing pulled or deleted")
+        check(not any("rm -rf" in c for c in w.cmds()) and not any("cat '" in c and "run.jsonl'" in c for c in w.cmds()), "nothing pulled or deleted")
         check("still be running" in stderr, "says why")
         check(any(f"pm disable-user --user 0 '{PKG}'" in c for c in w.cmds()) and not any("uninstall" in c for c in w.cmds()),
               "disabled, not uninstalled")
@@ -530,7 +530,7 @@ def test_timeout_in_a_step_is_a_failed_step_not_a_crash():
 
         def hang(c):
             raise AdbTimeout("adb pull timed out")
-        _override(w, "pull", r".", hang)
+        _override(w, "exec_out", r"cat ", hang)
         rd, err, stderr = w.go()
         check(isinstance(err, run.DetonateFailed) and err.code == 6, f"pull timeout -> collect failed: {err}")
         check(any("disable-user" in c for c in w.cmds()) and not any("rm -rf" in c for c in w.cmds()), "quarantined, nothing deleted")
@@ -729,6 +729,40 @@ def test_failed_quarantine_is_flagged_and_still_exit_6():
         rd, err, _ = w.go()
         meta = (err.run_dir / "meta.txt").read_text()
         check(isinstance(err, run.DetonateFailed) and err.code == 6 and "quarantine-failed" in meta, f"{err} {meta}")
+
+
+def test_evidence_comes_through_su_cat_never_adb_pull():
+    # the work dir is root 0700; adbd (shell) cannot pull from it
+    with tempfile.TemporaryDirectory() as d:
+        w = World(d)
+        rd, err, _ = w.go()
+        check(err is None, f"ok: {err}")
+        check(w.cmds("pull") == [], f"no adb pull at all: {w.cmds('pull')}")
+        check((rd / "run.jsonl").read_bytes() == b'{"type":"x"}\n', "run.jsonl arrived through su cat")
+        check((rd / "console.log").read_bytes() == b"stealthy: net\n", "console.log arrived")
+        check((rd / "run.jsonl").stat().st_mode & 0o777 == 0o600, "evidence file is 0600")
+        check(any(m == "exec_out" and "su -c" in c and "cat " in c for m, c in w.phone.calls), "su -c cat via exec_out")
+
+
+def test_fetch_checks_exit_status_and_size():
+    cases = (("cat fails on run.jsonl", dict(cat_rc={"run.jsonl": 1}), 6),
+             ("size short of the phone's wc", dict(wc_reply={"run.jsonl.marks": "9999\n"}), 6),
+             ("unclear wc reply", dict(wc_reply={"run.jsonl": "garbage\n"}), 6),
+             ("empty wc reply", dict(wc_reply={"run.jsonl": ""}), 6))
+    for label, kw, want in cases:
+        with tempfile.TemporaryDirectory() as d:
+            w = World(d, **kw)
+            rd, err, stderr = w.go()
+            check(isinstance(err, run.DetonateFailed) and err.code == want, f"{label}: want {want}, got {err}")
+            check(not any("rm -rf" in c for c in w.cmds()) and w.phone.st["files"] != {}, f"{label}: phone copy kept")
+            if isinstance(err, run.DetonateFailed):
+                bad = [n for n in ("run.jsonl", "run.jsonl.marks") if (err.run_dir / n).exists()
+                       and (err.run_dir / n).read_bytes() != w.phone.st["files"][n]]
+                check(not bad, f"{label}: no truncated evidence left behind: {bad}")
+    with tempfile.TemporaryDirectory() as d:     # console.log is optional: its failure is not fatal
+        w = World(d, cat_rc={"console.log": 1})
+        rd, err, _ = w.go()
+        check(err is None and not (rd / "console.log").exists(), f"console.log optional: {err}")
 
 
 def main():

@@ -130,6 +130,30 @@ def stop_tracer(adb, cfg, clock) -> bool:
     return adb.su("pidof anubee || echo none").strip() != "none"
 
 
+def fetch_root_file(adb, path, dest: Path, warnings) -> bool:
+    """Copy one file out of the root-only work dir: the dir is root 0700 and adbd runs as shell, so a plain
+    `adb pull` cannot read it; stream it through `su -c cat` instead. The exit status must be 0 and the byte
+    count must equal the phone's own `wc -c` (an unclear reply fails closed). A failed fetch leaves no file."""
+    q = sh_quote
+    ok = False
+    try:
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as sink:
+            rc = adb.exec_out("su -c " + q("cat " + q(path)), sink)
+        if rc == 0:
+            want = adb.su(f"wc -c < {q(path)}").strip()
+            if not want.isdigit():
+                warnings.append(f"size of {path} on the phone unreadable: {want[:60]!r}")
+            elif int(want) != os.path.getsize(dest):
+                warnings.append(f"{path}: {want} bytes on the phone, {os.path.getsize(dest)} arrived")
+            else:
+                ok = True
+    finally:
+        if not ok and os.path.exists(dest):
+            os.unlink(dest)
+    return ok
+
+
 def collect_run(adb, cfg, run_dir, tmp, warnings, say, need) -> bool:
     """Pull run.jsonl, marks, console.log and the payload tar into run_dir. Tri-state replies fail closed;
     the tar goes through extract_tar's filter and its file count must match the phone's."""
@@ -139,9 +163,9 @@ def collect_run(adb, cfg, run_dir, tmp, warnings, say, need) -> bool:
     os.chmod(run_dir, 0o700)
     ok = True
     for name in ("run.jsonl", "run.jsonl.marks", "console.log"):
-        got = adb.pull(f"{dev}/{name}", run_dir / name)
+        got = fetch_root_file(adb, f"{dev}/{name}", run_dir / name, warnings)
         if not got and name in need:
-            warnings.append(f"could not pull {name}")
+            warnings.append(f"could not fetch {name}")
             ok = False
     pdir = f"{dev}/run.jsonl.payloads"
     present = adb.su(f"test -d {q(pdir)} && echo y || echo n").strip()

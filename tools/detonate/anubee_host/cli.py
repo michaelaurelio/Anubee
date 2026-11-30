@@ -7,8 +7,8 @@ import sys
 from . import config, preflight, run as runmod, setup as setupmod
 from .adb import Adb, phone_cmd
 
-HELP_TEXT = ("run a suspicious app safely on the lab phone and get a timeline page of what it did. "
-             "Runs on your computer and drives anubee mod on the phone over USB.")
+HELP_TEXT = ("anubee (host CLI) — runs 'mod lab' on your PC and forwards other commands "
+             "to /data/local/tmp/anubee on the phone.")
 
 RESERVED = ("setup", "check", "detonate", "report", "clean", "relearn", "batch")
 COMMANDS = ("anubee mod lab setup                  one-time lab install: jail, baseline, Wi-Fi join\n"

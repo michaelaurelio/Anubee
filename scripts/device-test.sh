@@ -14,7 +14,7 @@
 #                                package, exported service (e.g. .RecordingService)
 #                                and its start action; screencapture-detect skips if unset
 #   ANUBEE_DETONATE_TEST=1       run the detonate-check assertion (needs the lab set up:
-#                                `tools/detonate/anubee detonate setup`); skipped when unset
+#                                `tools/detonate/anubee-cli.py mod lab setup`); skipped when unset
 #
 # WHY each anubee run gets its OWN `su -c`: chaining `am force-stop ...; anubee ...`
 # inside a single `su -c` runs anubee under an intermediate shell in a reduced
@@ -1489,7 +1489,7 @@ test_detonate_check() {
         return 0
     fi
     local out rc
-    out="$("$ROOT/tools/detonate/anubee" mod lab check 2>&1)"; rc=$?
+    out="$("$ROOT/tools/detonate/anubee-cli.py" mod lab check 2>&1)"; rc=$?
     [ "$rc" = "0" ] || { echo "$out" >&2; fail "detonate-check: preflight exited $rc (expected 0)"; }
     info "detonate-check OK - $(tail -n 1 <<<"$out")"
 }

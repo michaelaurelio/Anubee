@@ -476,8 +476,8 @@ push: $(BIN)
 
 install-cli:
 	mkdir -p "$(HOME)/.local/bin"
-	ln -sf "$(CURDIR)/tools/detonate/anubee" "$(HOME)/.local/bin/anubee"
-	@echo "installed $(HOME)/.local/bin/anubee -> $(CURDIR)/tools/detonate/anubee"
+	ln -sf "$(CURDIR)/tools/detonate/anubee-cli.py" "$(HOME)/.local/bin/anubee"
+	@echo "installed $(HOME)/.local/bin/anubee -> $(CURDIR)/tools/detonate/anubee-cli.py"
 	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) ;; *) echo "note: add $(HOME)/.local/bin to PATH" ;; esac
 
 # Device-tier smoke: push fresh binary, assert each capability attaches + emits

@@ -2274,7 +2274,7 @@ flowchart LR
 
 ## 8.5 `anubee detonate` (host-side Python, `tools/detonate`)
 
-`tools/detonate/anubee` is a separate, computer-side entry point (Python 3.10+,
+`tools/detonate/anubee-cli.py` is a separate, computer-side entry point (Python 3.10+,
 standard library only). It is not the phone binary: it drives the phone over
 `adb`, runs one sample under `anubee mod triage`, brings the evidence back, puts
 the phone back to a clean baseline and writes the §8.1 run view. Any command it

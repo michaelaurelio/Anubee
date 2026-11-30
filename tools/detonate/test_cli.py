@@ -33,8 +33,8 @@ def run(argv, adb=None):
     return rc, out.getvalue(), err.getvalue()
 
 
-HELP_START = ("run a suspicious app safely on the lab phone and get a timeline page of what it did. "
-              "Runs on your computer and drives anubee mod on the phone over USB.")
+HELP_START = ("anubee (host CLI) — runs 'mod lab' on your PC and forwards other commands "
+              "to /data/local/tmp/anubee on the phone.")
 
 
 def test_help_text():

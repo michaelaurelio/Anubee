@@ -41,6 +41,7 @@
 #include "common/engine_driver.h"  // correlate_setup/_run/_teardown (AA3)
 #include "common/coverage.h"
 #include "common/human_out.h"      // SYM1 Phase 2: shared stdout detail-line printer
+#include "common/sym_apk.h"        // apk_so_at_pgoff: inner .so name of an APK-embedded lib
 
 const char *argp_program_bug_address = "<michael.windarta@binus.ac.id>";
 
@@ -230,7 +231,7 @@ static int handle_event(void *ctx, void *data, size_t sz)
                                        path, sizeof(path)) != 0)
             snprintf(path, sizeof(path), "%s", e->name);
         // emit self-gates: console line unless -q, {"type":"lib"} when -o set.
-        anubee_libtrace_emit_lib(&g_sink, g_quiet, e, path, NULL);
+        anubee_libtrace_emit_lib(&g_sink, g_quiet, e, path, apk_so_at_pgoff(path, e->pgoff));
     } else if (h->type == CORR_EV_UNMAP) {
         if (sz < sizeof(struct lib_unmap_event)) return 0;
         const struct lib_unmap_event *e = data;

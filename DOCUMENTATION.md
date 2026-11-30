@@ -738,7 +738,9 @@ records share the same `type` discriminator as `anubee syscalls` / `anubee lib` 
   the ZIP central directory's byte-accurate `data_start`/`size` for that inner
   `.so`. The mmap event itself still gets its normal `[lib]` record, with
   `soname` resolved to the inner `.so` name when the mapped file offset falls
-  inside a known entry's range-match.
+  inside a known entry's range (`apk_so_at_pgoff`). The syscall, funcs and
+  correlate engines resolve the same `soname` on their own `lib` records, but
+  only `anubee lib` emits `lib_packed`.
 
 ## 5. The `dump` engine (kprobe, live-memory dump)
 
@@ -1834,19 +1836,21 @@ across engines — a cosmetic concern, distinct from this content-parity questio
   shared emitter, also used by `funcs`/`correlate` for their own MAP/UNMAP
   events):
   `{"type":"lib","pid":..,"tid":..,"ppid":..,"library":..,"start":..,"end":..,
-  "pgoff":..,"inode":..}` and `{"type":"unlib","pid":..,"tid":..,"start":..,
+  "pgoff":..,"inode":..[,"soname":..]}` and `{"type":"unlib","pid":..,"tid":..,"start":..,
   "end":..}`. (`anubee dump` uses the same shared `lib_trace` probe internally
   for path resolution, but does not itself emit `lib`/`unlib` JSON records —
   see the `dump` manifest schema below instead. This correction is
   independent of SYM1: the doc previously claimed `dump` also emitted
-  `lib`/`unlib` records, which was never true.) `lib`/`funcs`/`correlate` (every
-  engine sharing the `lib_trace` probe) also emit
+  `lib`/`unlib` records, which was never true.) Every engine's `lib` record
+  for a mapping out of an APK (`extractNativeLibs=false`) carries `soname`,
+  the inner `.so` name, when the mapping's file offset (`pgoff` times the
+  runtime page size) falls inside a stored `lib/*/*.so` entry of that APK
+  (`apk_so_at_pgoff`, `common/sym_apk.c`); otherwise the field is omitted.
+  Only `anubee lib` also emits
   `{"type":"lib_packed","apk":..,"soname":..,"offset":..,"size":..}` (MT3) the
-  first time an `extractNativeLibs=false` app maps a `.so` straight out of an
-  APK: one record per packed native the ZIP central directory lists inside
-  that APK, deduped per-APK via `mark_apk_seen`. The triggering `lib` record
-  itself still carries the normal mapping fields, with `soname` resolved when
-  the mapped file offset range-matches a known packed entry.
+  first time such an app maps a `.so` straight out of an APK: one record per
+  packed native the ZIP central directory lists inside that APK, deduped
+  per-APK via `mark_apk_seen`.
 - `anubee dump` emits **structured** manifest records via `-o` (SYM1 Phase 3 —
   `dump` previously had no `-o`/JSON output at all): one
   `{"type":"dump","module":..,"path":..,"base":"0x..","pid":..,"raw":bool}`

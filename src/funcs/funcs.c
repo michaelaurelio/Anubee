@@ -28,6 +28,7 @@
 #include "funcs.skel.h"
 #include "funcs-priv.h"
 #include "common/lib_trace.h"
+#include "common/sym_apk.h"     // apk_so_at_pgoff: inner .so name of an APK-embedded lib
 #include "common/sym_fdhold.h"
 #include "common/launch.h"
 #include "common/probe_resolve.h"
@@ -896,7 +897,8 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
             // (funcs already prints [uprobe]/[sym] attach lines — avoids double-reporting).
             if (g_sink.f || verbose) {
                 pthread_mutex_lock(&g_sink_lock);
-                anubee_libtrace_emit_lib(&g_sink, g_quiet || !verbose, e, path, NULL);
+                anubee_libtrace_emit_lib(&g_sink, g_quiet || !verbose, e, path,
+                                         apk_so_at_pgoff(path, e->pgoff));
                 pthread_mutex_unlock(&g_sink_lock);
             }
 

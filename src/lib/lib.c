@@ -85,39 +85,20 @@ static int handle_event(void *ctx, void *data, size_t sz)
 			full = e->name;     // fall back to the BPF-supplied basename
 
 		// MT3: extractNativeLibs=false apps map a stored .so straight out of
-		// base.apk instead of a standalone file — recover the inner .so name
-		// via the ZIP central directory (already parsed for symbolization,
-		// common/sym_apk.c) and surface every packed native up front, not
-		// just the one segment this particular event happens to be.
-		const char *soname = NULL;
+		// base.apk instead of a standalone file. Surface every packed native
+		// up front (once per APK), not just the one segment this event is.
+		// The record's own inner .so name comes from apk_so_at_pgoff, the
+		// same lookup every other engine uses.
 		size_t fl = strlen(full);
-		if (fl >= 4 && !strcmp(full + fl - 4, ".apk")) {
-			// e->pgoff is vm_pgoff: kernel-PAGE_SIZE units, not bytes, and
-			// not necessarily 4K (16K-page devices exist) — multiply by the
-			// runtime page size to get the byte offset the ZIP central
-			// directory records as data_start. NOT `pgoff << 12`.
-			unsigned long long off = (unsigned long long)e->pgoff *
-			                         (unsigned long long)sysconf(_SC_PAGESIZE);
+		if (fl >= 4 && !strcmp(full + fl - 4, ".apk") && mark_apk_seen(full)) {
 			int n = apk_so_count(full);
-			if (mark_apk_seen(full))
-				for (int i = 0; i < n; i++) {
-					struct apk_so_ref r;
-					if (apk_so_get(full, i, &r))
-						anubee_libtrace_emit_packed(&g_sink, g_quiet, full, &r);
-				}
-			// This mmap event covers one ELF segment, whose file offset is
-			// generally not the .so's own data_start (e.g. the exec segment
-			// starts partway in) — range-match instead of exact-match.
 			for (int i = 0; i < n; i++) {
 				struct apk_so_ref r;
-				if (!apk_so_get(full, i, &r))
-					continue;
-				if (off >= r.data_start && off < r.data_start + r.size) {
-					soname = apk_so_at(full, r.data_start);  // stable pointer into the cache
-					break;
-				}
+				if (apk_so_get(full, i, &r))
+					anubee_libtrace_emit_packed(&g_sink, g_quiet, full, &r);
 			}
 		}
+		const char *soname = apk_so_at_pgoff(full, e->pgoff);
 		anubee_libtrace_emit_lib(&g_sink, g_quiet, e, full, soname);
 	} else if (h->type == LIB_EV_UNMAP) {
 		if (sz < sizeof(struct lib_unmap_event))

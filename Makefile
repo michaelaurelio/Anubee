@@ -126,7 +126,7 @@ COMMON_OBJ  := $(patsubst $(SRC)/%.c,$(BUILD)/%.o,$(COMMON_CSRC))
 COMMON_PART := $(BUILD)/common.part.o
 COMMON_API  := lab_mark_format cmd_mark anubee_libtrace_resolve_path anubee_libtrace_format_lib \
                anubee_libtrace_emit_lib anubee_libtrace_emit_unlib \
-               anubee_libtrace_emit_packed apk_list_sos apk_so_count apk_so_get apk_so_at \
+               anubee_libtrace_emit_packed apk_list_sos apk_so_count apk_so_get apk_so_at apk_so_at_pgoff \
                proc_mem_open proc_mem_read nterp_name \
                anubee_sh_exec anubee_resolve_uid anubee_get_pid_uid anubee_resolve_component \
                anubee_resolve_pkg_from_pid \

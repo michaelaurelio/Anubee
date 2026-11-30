@@ -69,6 +69,7 @@
 #include "common/decode.h"
 #include "common/binder_decode.h"
 #include "common/lib_trace.h"
+#include "common/sym_apk.h"     // apk_so_at_pgoff: inner .so name of an APK-embedded lib
 #include "common/launch.h"
 #include "common/engine_args.h"
 #include "common/managed_frame.h"
@@ -1040,7 +1041,8 @@ static void process_event(const void *data, size_t sz)
 		if (g_sink.f) {
 			if (anubee_libtrace_resolve_path(m->h.pid, m->start, m->name,
 			                               path, sizeof(path)) == 0) {
-				anubee_libtrace_emit_lib(&g_sink, 1, m, path, NULL);
+				anubee_libtrace_emit_lib(&g_sink, 1, m, path,
+				                         apk_so_at_pgoff(path, m->pgoff));
 				mpath = path;
 			}
 		}

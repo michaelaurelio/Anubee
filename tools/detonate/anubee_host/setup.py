@@ -147,10 +147,10 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
               " ".join(INSTALL_HINT[t] for t in missing), file=sys.stderr)
         return 1
     # 2. lab network settings
-    print("setup: press Enter to keep the [default] value")
+    _say("press Enter to keep the [default] value")
     ssid = ask(f"hotspot SSID [{cfg.ssid}]: ").strip() or cfg.ssid
-    print("setup: hotspot mode: 'windows' (recommended on Windows/WSL; uses Windows Mobile Hotspot) "
-          "or 'router' (dedicated router with WAN cable unplugged)")
+    _say("hotspot mode: 'windows' (recommended on Windows/WSL; uses Windows Mobile Hotspot) "
+         "or 'router' (dedicated router with WAN cable unplugged)")
     mode = ask(f"hotspot mode (windows/router) [{cfg.hotspot_mode}]: ").strip().lower() or cfg.hotspot_mode
     if not ssid or "\n" in ssid or "\0" in ssid:
         print("setup: an SSID is required", file=sys.stderr)
@@ -272,17 +272,18 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
     names = [l[8:] for l in adb.su("pm list packages").splitlines() if l.startswith("package:")]
     hits = sorted(n for n in names if GIVEAWAY_RE.search(n))
     if hits:
-        print("[setup] root/hook tools a sample could look for are installed on this phone (giveaways):")
+        _say("root/hook tools a sample could look for are installed on this phone (giveaways):")
         for h in hits:
             print(f"  {h}")
-        print("setup: samples often stay dormant or exit if they detect root/hook apps. "
-              "Recommended: N (remove or hide them first for maximum results), or y to continue anyway.")
+        _say("samples often stay dormant or exit if they detect root/hook apps. "
+             "Choose y to continue setup (recommended if you already hide them or accept the risk), "
+             "or N to stop setup now so you can remove/hide them first.")
         if not _yes(ask("Continue with these installed? [y/N] ")):
             print("setup: stopped by you; the jail and baseline are in place", file=sys.stderr)
             return 1
     # 10. optional secrets
-    print("setup: the lab keystore re-signs repaired/unsigned APKs so Android will install them "
-          "(anubee creates one with a default password if you skip this). Recommended: N unless you want a custom password.")
+    _say("the lab keystore re-signs repaired/unsigned APKs so Android will install them "
+         "(anubee creates one with a default password if you skip this). Recommended: N unless you want a custom password.")
     if _yes(ask("Set a keystore password for re-signing samples? [y/N] ")):
         pw = getpass("keystore password (not shown): ")
         if pw:
@@ -291,8 +292,8 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
                       "delete the keystore and re-run setup to create one with a new password", file=sys.stderr)
             else:
                 config.store_secret("keystore", pw, cfg.profile_dir)
-    print("setup: only needed if you want to fetch samples by 64-hex sha256 from MalwareBazaar "
-          "(not needed for local .apk/.zip files). Recommended: N unless you pull by hash.")
+    _say("only needed if you want to fetch samples by 64-hex sha256 from MalwareBazaar "
+         "(not needed for local .apk/.zip files). Recommended: N unless you pull by hash.")
     if _yes(ask("Store a MalwareBazaar key? [y/N] ")):
         key = getpass("MalwareBazaar key (not shown): ")
         if key:
@@ -303,8 +304,8 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
               "cannot be re-signed until it exists", file=sys.stderr)
         return 1
     # 11. relearn
-    print("setup: relearn traces a few preinstalled apps (~6 min) to learn this phone's normal noise "
-          "so reports highlight only real sample behavior. Recommended: y for best results (can also be run later).")
+    _say("relearn traces a few preinstalled apps (~6 min) to learn this phone's normal noise "
+         "so reports highlight only real sample behavior. Recommended: y for best results (can also be run later).")
     if _yes(ask("Run relearn now (trace a few preinstalled apps for the device noise layer)? [y/N] ")):
         return (relearn or relearn_main)(cfg, adb, host, None)
     _say("setup done; run anubee mod lab check, then anubee mod lab detonate <sample>")

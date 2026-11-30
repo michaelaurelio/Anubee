@@ -38,6 +38,12 @@ int apk_so_get(const char *apk_path, int idx, struct apk_so_ref *out);
 // valid for the life of the process (it points into the per-APK cache).
 const char *apk_so_at(const char *apk_path, uint64_t file_off);
 
+// apk_so_at for a mapping's vm_pgoff: pgoff is in kernel pages (not 4K units;
+// 16K-page devices exist), so the byte offset is pgoff * the runtime page size.
+// Same range match and pointer lifetime as apk_so_at; NULL when apk_path does
+// not end in ".apk" or no stored member covers that offset.
+const char *apk_so_at_pgoff(const char *apk_path, uint64_t pgoff);
+
 // ELF start (data_start) of the stored member whose byte range contains
 // file_off. Returns 1 and *data_start on a hit, 0 otherwise (not an APK, no
 // member).

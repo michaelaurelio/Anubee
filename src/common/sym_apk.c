@@ -229,6 +229,11 @@ const char *apk_so_at(const char *apk_path, uint64_t file_off)
 	return NULL;
 }
 
+const char *apk_so_at_pgoff(const char *apk_path, uint64_t pgoff)
+{
+	return apk_so_at(apk_path, pgoff * (uint64_t)sysconf(_SC_PAGESIZE));
+}
+
 int apk_so_member_at(const char *apk_path, uint64_t file_off, uint64_t *data_start)
 {
 	if (!path_is_apk(apk_path))

@@ -37,7 +37,7 @@ static int checks = 0, failures = 0;
 
 // ---- minimal ZIP (stored-only) writer, mirroring sym_apk.c's reader --------
 
-#define ZBUF_CAP 65536
+#define ZBUF_CAP (1u << 20)  // room for a 3-page member on 64K-page hosts
 static uint8_t zbuf[ZBUF_CAP];
 static size_t  zpos;
 
@@ -98,6 +98,37 @@ static void add_central_dir(const struct zentry *e)
     put_le32(0);              // external attrs
     put_le32(e->lhdr_off);    // local header offset
     put_bytes(e->name, nlen);
+}
+
+// Writes an APK whose second stored member, libbig.so, spans three runtime
+// pages, so a mapping's page offset (vm_pgoff) can land inside it. Fills *big
+// with that member's offsets. Returns 0 on success.
+static int write_pgoff_apk(const char *path, struct zentry *big)
+{
+    uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    uint32_t big_len = (uint32_t)(3 * page);
+    uint8_t *data = calloc(1, big_len);
+    if (!data) return -1;
+
+    struct zentry pre;
+    zpos = 0;
+    add_stored_entry(&pre, "lib/arm64-v8a/libpre.so", "PRE!", 4);
+    add_stored_entry(big, "lib/arm64-v8a/libbig.so", data, big_len);
+    free(data);
+
+    uint32_t cd = (uint32_t)zpos;
+    add_central_dir(&pre);
+    add_central_dir(big);
+    uint32_t cds = (uint32_t)zpos - cd;
+    put_le32(0x06054b50); put_le16(0); put_le16(0);
+    put_le16(2); put_le16(2);
+    put_le32(cds); put_le32(cd); put_le16(0);
+
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    size_t w = fwrite(zbuf, 1, zpos, f);
+    fclose(f);
+    return w == zpos ? 0 : -1;
 }
 
 int main(void)
@@ -224,6 +255,25 @@ int main(void)
             CHECK(apk_so_count("/nonexistent/x.apk") == 0, "count: unreadable apk is 0");
             unlink(path2);
         }
+    }
+
+    // ---- apk_so_at_pgoff: a mapping's vm_pgoff (runtime pages) -> member ----
+    {
+        uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+        struct zentry ebig;
+        char path3[64];
+        snprintf(path3, sizeof(path3), "/tmp/test_sym_apk3_%d.apk", (int)getpid());
+        CHECK(write_pgoff_apk(path3, &ebig) == 0, "pgoff: fixture written");
+
+        uint64_t first_pg = (ebig.data_start + page - 1) / page;   // first page start inside libbig
+        const char *pn = apk_so_at_pgoff(path3, first_pg);
+        CHECK(pn && strcmp(pn, "libbig.so") == 0, "pgoff: page inside member resolves");
+        uint64_t past_pg = (ebig.data_start + 3 * page + page - 1) / page; // first page start past the end
+        CHECK(apk_so_at_pgoff(path3, past_pg) == NULL, "pgoff: page past member end is NULL");
+        CHECK(apk_so_at_pgoff("/system/lib64/libc.so", 0) == NULL, "pgoff: non-apk path");
+        CHECK(apk_so_at_pgoff("/data/app/x/base.apk (deleted)", first_pg) == NULL, "pgoff: deleted suffix");
+        CHECK(apk_so_at_pgoff("[anon:base.apk]", 0) == NULL, "pgoff: bracketed pseudo-path");
+        unlink(path3);
     }
 
     unlink(path);

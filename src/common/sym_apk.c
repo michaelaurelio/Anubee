@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <pthread.h>
 
 // ---- APK-embedded .so name resolution ------------------------------------
 //
@@ -46,6 +47,13 @@ struct apk_cache {
 
 static struct apk_cache g_apk[APK_CACHE_MAX];
 static int g_napk;
+
+// Guards g_apk/g_napk. symbolize.c's g_lock used to be the only guard, but the
+// engines now look up APK members from their own threads when they record a
+// library load. A cache entry is append-only and never changes once g_napk
+// counts it, so callers read the returned entry after unlock. Nothing under
+// this lock calls out of this file, so it cannot deadlock with g_lock.
+static pthread_mutex_t g_apk_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static struct apk_cache *apk_parse(const char *path)
 {
@@ -144,10 +152,18 @@ static struct apk_cache *apk_parse(const char *path)
 
 static struct apk_cache *apk_get(const char *path)
 {
+	struct apk_cache *c = NULL;
+
+	pthread_mutex_lock(&g_apk_lock);
 	for (int i = 0; i < g_napk; i++)
-		if (strcmp(g_apk[i].path, path) == 0)
-			return &g_apk[i];
-	return apk_parse(path);
+		if (strcmp(g_apk[i].path, path) == 0) {
+			c = &g_apk[i];
+			break;
+		}
+	if (!c)
+		c = apk_parse(path);
+	pthread_mutex_unlock(&g_apk_lock);
+	return c;
 }
 
 // Return the inner .so basename for a stored .so mapped from an APK at elf_off,

@@ -513,7 +513,7 @@ test:
 	$(BUILD)/test_dump_walk
 	$(HOST_CC) -Wall -Wextra -Isrc tests/test_engine_args.c src/common/target_validate.c -o $(BUILD)/test_engine_args
 	$(BUILD)/test_engine_args
-	$(HOST_CC) -Wall -Wextra -Isrc tests/test_sym_apk.c src/common/sym_apk.c -o $(BUILD)/test_sym_apk
+	$(HOST_CC) -Wall -Wextra -Isrc tests/test_sym_apk.c src/common/sym_apk.c -o $(BUILD)/test_sym_apk -lpthread
 	$(BUILD)/test_sym_apk
 	@if echo 'int main(void){return 0;}' | $(HOST_CC) -x c - -lelf -llzma -o /dev/null 2>/dev/null; then \
 	  $(HOST_CC) -Wall -Wextra -Isrc tests/test_sym_elf.c src/common/sym_elf.c src/common/sym_fdhold.c src/common/maps.c src/common/cfi_unwind.c src/common/dwarf.c -o $(BUILD)/test_sym_elf -lelf -llzma -lpthread && \

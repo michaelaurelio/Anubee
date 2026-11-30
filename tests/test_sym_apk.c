@@ -9,6 +9,8 @@
 // one, purely to satisfy the link.
 #include "common/sym_apk.h"
 
+#include <pthread.h>
+
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -129,6 +131,24 @@ static int write_pgoff_apk(const char *path, struct zentry *big)
     size_t w = fwrite(zbuf, 1, zpos, f);
     fclose(f);
     return w == zpos ? 0 : -1;
+}
+
+// ---- concurrent first lookup of one APK -----------------------------------
+
+#define THR_N    8
+#define THR_ITER 1000
+
+struct thr_arg { const char *path; uint64_t pg; int ok; };
+
+static void *thr_lookup(void *p)
+{
+    struct thr_arg *a = p;
+    for (int i = 0; i < THR_ITER; i++) {
+        const char *n = apk_so_at_pgoff(a->path, a->pg);
+        if (n && strcmp(n, "libbig.so") == 0)
+            a->ok++;
+    }
+    return NULL;
 }
 
 int main(void)
@@ -274,6 +294,29 @@ int main(void)
         CHECK(apk_so_at_pgoff("/data/app/x/base.apk (deleted)", first_pg) == NULL, "pgoff: deleted suffix");
         CHECK(apk_so_at_pgoff("[anon:base.apk]", 0) == NULL, "pgoff: bracketed pseudo-path");
         unlink(path3);
+    }
+
+    // ---- every apk_* entry point is safe from many threads at once ----
+    {
+        uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+        struct zentry ebig;
+        char path4[64];
+        snprintf(path4, sizeof(path4), "/tmp/test_sym_apk4_%d.apk", (int)getpid());
+        CHECK(write_pgoff_apk(path4, &ebig) == 0, "threads: fixture written");
+
+        pthread_t th[THR_N];
+        struct thr_arg args[THR_N];
+        for (int i = 0; i < THR_N; i++) {
+            args[i] = (struct thr_arg){ path4, (ebig.data_start + page - 1) / page, 0 };
+            pthread_create(&th[i], NULL, thr_lookup, &args[i]);
+        }
+        int ok_total = 0;
+        for (int i = 0; i < THR_N; i++) {
+            pthread_join(th[i], NULL);
+            ok_total += args[i].ok;
+        }
+        CHECK(ok_total == THR_N * THR_ITER, "threads: every concurrent lookup resolved");
+        unlink(path4);
     }
 
     unlink(path);

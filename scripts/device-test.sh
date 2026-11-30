@@ -1489,7 +1489,7 @@ test_detonate_check() {
         return 0
     fi
     local out rc
-    out="$("$ROOT/tools/detonate/anubee" detonate check 2>&1)"; rc=$?
+    out="$("$ROOT/tools/detonate/anubee" mod lab check 2>&1)"; rc=$?
     [ "$rc" = "0" ] || { echo "$out" >&2; fail "detonate-check: preflight exited $rc (expected 0)"; }
     info "detonate-check OK - $(tail -n 1 <<<"$out")"
 }

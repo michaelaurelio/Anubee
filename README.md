@@ -113,8 +113,6 @@ Anubee shows you, no matter how well it's hidden.
 | `anubee trace` | Runs `syscalls` and `funcs`/`lib` together in one launch |
 | `anubee mod` | Runs ready-made analyzers for specific malware behavior; `anubee mod triage` runs every stealthy one at once |
 
-To read an `anubee mod` run as one page (what the sample did, in order, with the lab's own actions told apart), write its run view on the host: `python3 tools/mod-view/mod_findings.py report noise.json run.jsonl --html run.html [--marks run.marks]`. The file is self-contained and opens in any browser. Hosts, IPs and URLs the sample contacted are shown defanged (`evil[.]com`, `hxxp://...`) so they cannot be clicked by accident; each indicator has Copy, and indicators whose shown value differs from the raw one (network values) also have Copy raw. Anubee Desktop shows the same view in its Mod tab (Open JSONL on a mod run).
-
 ---
 
 ## Quick Start
@@ -129,12 +127,13 @@ To read an `anubee mod` run as one page (what the sample did, in order, with the
 
 ## Android Malware Analysis
 
-`tools/detonate/anubee` drives a rooted lab phone over USB inside an isolated network, runs `anubee mod triage`, collects payloads and fake-network logs, cleans the phone back to baseline, and writes a timeline report (`report.html` + Desktop's **Mod** tab):
+Install the host CLI once (`make install-cli`), then drive a rooted lab phone over USB inside an isolated network: it runs `anubee mod triage`, collects payloads and fake-network logs, cleans the phone back to baseline, and writes a timeline report (`report.html` + Desktop's **Mod** tab):
 
 ```sh
-tools/detonate/anubee detonate setup                   # once: jail, Wi-Fi, clean-phone baseline
-tools/detonate/anubee detonate check                   # before each session: verify isolation
-tools/detonate/anubee detonate <path-to-sample>        # run one .apk / .zip (--family is optional)
+make install-cli                                 # once: installs `anubee` to ~/.local/bin/anubee
+anubee mod lab setup                             # once: jail, Wi-Fi, clean-phone baseline
+anubee mod lab check                             # before each session: verify isolation
+anubee mod lab detonate <path-to-sample>         # run one .apk / .zip (--family is optional)
 ```
 
 Full setup, options, exit codes, and how to read the results: [`docs/malware-analysis.md`](docs/malware-analysis.md) and [DOCUMENTATION.md](DOCUMENTATION.md).

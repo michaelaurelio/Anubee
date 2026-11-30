@@ -215,7 +215,7 @@ COMMON_CFLAGS := -O2 -Wall -Wextra -I$(SRC) -I$(BUILD) -I$(LIBBPF_INC) $(DEPFLAG
 LINK_LIBS := $(LIBBPF_A) -lelf -lz -lzstd -llzma
 LINK_FLAGS := -static -pthread
 
-.PHONY: all push device-test test clean regen-vmlinux check-firewall capdump
+.PHONY: all push install-cli device-test test clean regen-vmlinux check-firewall capdump
 all: $(BIN)
 
 # ---- vmlinux.h (committed; regenerate manually only on kernel change) ------
@@ -473,6 +473,12 @@ $(BIN): $(MAIN_OBJ) $(COMMON_PART) $(SYSC_PART) $(FUNC_PART) $(LIB_PART) $(CORR_
 push: $(BIN)
 	adb push $(BIN) /data/local/tmp/anubee
 	adb shell chmod 755 /data/local/tmp/anubee
+
+install-cli:
+	mkdir -p "$(HOME)/.local/bin"
+	ln -sf "$(CURDIR)/tools/detonate/anubee" "$(HOME)/.local/bin/anubee"
+	@echo "installed $(HOME)/.local/bin/anubee -> $(CURDIR)/tools/detonate/anubee"
+	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) ;; *) echo "note: add $(HOME)/.local/bin to PATH" ;; esac
 
 # Device-tier smoke: push fresh binary, assert each capability attaches + emits
 # real output on the attached rooted device. ANUBEE_TEST_PKG / ANUBEE_TEST_TIMEOUT

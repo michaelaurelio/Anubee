@@ -160,6 +160,23 @@ def test_forward_marker_edge_cases():
     check(run(["mod", "x"], adb=f)[0] == 255, "marker not at line start is not trusted")
 
 
+def test_forward_live_streams_and_allocates_pty_when_tty():
+    calls = []
+
+    class Res:
+        def __init__(self, rc):
+            self.returncode = rc
+
+    def fake_run(argv):
+        calls.append(argv)
+        return Res(0)
+
+    rc = cli.forward_live(["syscalls", "-P", "com.example.app"], runner=fake_run, isatty=True)
+    check(rc == 0 and calls[-1][:3] == ["adb", "shell", "-t"], f"tty allocates PTY: {rc} {calls[-1]}")
+    rc = cli.forward_live(["syscalls", "-h"], runner=fake_run, isatty=False)
+    check(rc == 0 and calls[-1][:2] == ["adb", "shell"] and "-t" not in calls[-1], f"non-tty omits -t: {calls[-1]}")
+
+
 def main():
     test_help_text()
     test_detonate_rejects_bad_sample_word()
@@ -171,6 +188,7 @@ def main():
     test_unknown_or_abbreviated_flags_are_usage_errors()
     test_forward_other_subcommands()
     test_forward_marker_edge_cases()
+    test_forward_live_streams_and_allocates_pty_when_tty()
     print(f"test_cli: {checks} checks, {failures} failures")
     return 1 if failures else 0
 

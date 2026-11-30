@@ -2,10 +2,11 @@
 import argparse
 import os
 import re
+import subprocess
 import sys
 
 from . import config, preflight, run as runmod, setup as setupmod
-from .adb import Adb, phone_cmd
+from .adb import Adb, phone_cmd, sh_quote
 
 HELP_TEXT = ("anubee (host CLI) — runs 'mod lab' on your PC and forwards other commands "
              "to /data/local/tmp/anubee on the phone.")
@@ -156,6 +157,16 @@ def forward(args, adb) -> int:
     return int(m.group(1))
 
 
+def forward_live(args, *, runner=subprocess.run, isatty=None) -> int:
+    """Run the phone's anubee interactively: live stdout/stderr, no timeout, Ctrl-C forwarded via PTY."""
+    tty = sys.stdin.isatty() if isatty is None else isatty
+    argv = ["adb", "shell"] + (["-t"] if tty else []) + ["su -c " + sh_quote(phone_cmd(args))]
+    try:
+        return runner(argv).returncode
+    except KeyboardInterrupt:
+        return 130
+
+
 def _lab_cmd(args, adb) -> int:
     if not args or args[0] in ("-h", "--help"):
         print(HELP_TEXT)
@@ -175,4 +186,6 @@ def main(argv, adb=None) -> int:
         return 0
     if len(argv) >= 2 and argv[0] == "mod" and argv[1] == "lab":
         return _lab_cmd(argv[2:], adb)
-    return forward(argv, adb if adb is not None else Adb())
+    if adb is None:
+        return forward_live(argv)
+    return forward(argv, adb)

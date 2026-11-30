@@ -331,7 +331,7 @@ def mod_findings_view(trace: str, profile: Optional[str] = None,
     --html`, to that path and returns it as `html`; the page is built from
     `trace`, `profile` and `package` (embedded, so the page names the same
     package), plus these optional paths, used only with `html_out`: `marks`
-    (the run's `anubee mark` file), `meta` (the lab's key=value meta.txt) and
+    (the run's `anubee mod mark` file), `meta` (the lab's key=value meta.txt) and
     `badging` (`aapt dump badging` output)."""
     prof = mod_findings.load_profile(profile) if profile else mod_findings.empty_profile()
     f = mod_findings.findings(trace, prof, pkg=package)

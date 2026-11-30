@@ -730,12 +730,12 @@ is in DOCUMENTATION.md and the referenced specs.
   loads nothing. Known drawbacks: no live view (post-run only); `execve` and
   `file_access` steps carry no ATT&CK tag yet; the declared-but-not-granted
   list needs `--badging` input; the Anubee-Desktop Run tab that reuses the same
-  model has shipped (it vendors `tools/mod-view/`); marks are written by hand (`anubee mark`) until the lab
+  model has shipped (it vendors `tools/mod-view/`); marks are written by hand (`anubee mod mark`) until the lab
   helper (planned) writes them for every lab action. Also open:
   - every `file_access` step reads "Looked at a file outside its own folder";
     the per-category wording ("Probes for a debugger", ...) is not built yet
     (the generic line is true, just less specific);
-  - `anubee mark --file` has no default path, so the report's automatic
+  - `anubee mod mark --file` has no default path, so the report's automatic
     pickup (`<run>.jsonl.marks`, else `<run>.marks`) only works when the
     harness names the file that way;
   - the beacon search (`beaconWindow`) is quadratic over a run of steady gaps,
@@ -748,7 +748,7 @@ is in DOCUMENTATION.md and the referenced specs.
   - MCP `html_out` with a wrong `marks`/`meta`/`badging` path raises a raw
     `FileNotFoundError` instead of the CLI's one-line message.
 
-- **`anubee mark` lab-action markers.** Userspace-only subcommand that appends
+- **`anubee mark` lab-action markers.** (now `anubee mod mark`, hidden under `mod`) Userspace-only subcommand that appends
   `{"type":"lab_mark","ts_ns":...,"label":...}` to a file on `CLOCK_MONOTONIC`
   (the tracers' clock), so a harness can timestamp launch / grant / stop actions
   for later correlation (DOCUMENTATION.md §7.7).

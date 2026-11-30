@@ -2119,7 +2119,7 @@ mod_findings.py report PROFILE.json RUN.jsonl --html OUT.html \
 flowchart LR
     R["run JSONL"] --> T["trim: drop what the<br/>profile hides, keep what<br/>the view still reads"]
     P[(noise profile)] --> T
-    M["lab marks<br/>(anubee mark)"] --> B
+    M["lab marks<br/>(anubee mod mark)"] --> B
     X["meta.txt / badging /<br/>APK entry list"] --> B
     T --> B["model.js buildView:<br/>steps, actors, wording,<br/>IOCs, limits"]
     B --> V["render.js renderView"]
@@ -2241,7 +2241,7 @@ flowchart LR
   (a test checks this with Node). A saved payload copy's device path
   (`saved.file`) is dropped; its hash and size stay. Payload files are never
   embedded.
-- **Optional inputs.** `--marks`: the run's `anubee mark` file; without the
+- **Optional inputs.** `--marks`: the run's `anubee mod mark` file; without the
   flag, a marks file next to the run is used when it exists, and stderr says
   so: `run.jsonl.marks` (the default name) first, else `run.marks`. `--meta`: the lab's `key=value` file
   (`family`, `sha256`, `device`, `started`, `stopped`; a family read from it

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Standalone self-asserting test for mod_findings: a device noise profile
 # built from benign baseline runs, and the "what's new" view of a sample run.
-# Run: python3 tools/anubee-mcp/test_mod_findings.py  (no pytest dependency)
+# Run: python3 tools/mod-view/test_mod_findings.py  (no pytest dependency)
 import json
 import os
 import re

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
-// `anubee mark`: userspace-only (no BPF, writes nothing into any target), so it
-// is quiet by construction. A lab harness calls it to timestamp analyst actions
-// (launch, grant-begin:<kind>, grant-end:<kind>, stop) for later correlation
-// with tracer output. Label convention is the harness's; we only escape it.
+// `anubee mod mark`: hidden helper reached through cmd_mod (not an analyzer;
+// absent from `mod --list`). Userspace-only (no BPF, writes nothing into any
+// target), so it is quiet by construction. A lab harness calls it to timestamp
+// analyst actions (launch, grant-begin:<kind>, grant-end:<kind>, stop) for later
+// correlation with tracer output. Label convention is the harness's; we only
+// escape it.
 #include "common/lab_mark.h"
 #include "common/emit.h"
 #include <errno.h>
@@ -36,7 +38,7 @@ int lab_mark_format(char *buf, size_t n, unsigned long long ts_ns, const char *l
 static void mark_usage(void)
 {
 	fprintf(stderr,
-		"usage: anubee mark <label> --file PATH\n"
+		"usage: anubee mod mark <label> --file PATH\n"
 		"  append one {\"type\":\"lab_mark\",...} line stamped with CLOCK_MONOTONIC\n");
 }
 

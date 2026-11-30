@@ -16,7 +16,6 @@ int cmd_dump(int argc, char **argv);       // src/dump/dump.c
 int cmd_correlate(int argc, char **argv);  // src/correlate/correlate.c
 int cmd_trace(int argc, char **argv);      // src/trace/trace.c
 int cmd_mod(int argc, char **argv);        // src/modules/mod.c
-int cmd_mark(int argc, char **argv);       // src/common/lab_mark.c
 
 static void usage(const char *argv0)
 {

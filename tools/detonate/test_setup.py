@@ -998,7 +998,7 @@ def test_cli_wires_the_four():
         setupmod.relearn_main = lambda cfg, adb, host, apps: seen.update(relearn=apps) or 0
         setupmod.clean_main = lambda cfg, adb, discard=False, **kw: seen.update(clean=discard) or 0
         setupmod.report_main = lambda run_dir, cfg=None: seen.update(report=str(run_dir)) or 0
-        for argv in (["detonate", "setup"], ["detonate", "relearn", "com.a.b"], ["detonate", "clean", "--discard"], ["detonate", "report", "/x/y"]):
+        for argv in (["mod", "lab", "setup"], ["mod", "lab", "relearn", "com.a.b"], ["mod", "lab", "clean", "--discard"], ["mod", "lab", "report", "/x/y"]):
             captured(cli.main, argv, adb=object())
         check(seen == {"setup": 1, "relearn": ["com.a.b"], "clean": True, "report": "/x/y"}, f"cli wiring: {seen}")
     finally:
@@ -1012,11 +1012,11 @@ def test_detonate_passes_stored_keystore_secret():
         cli.runmod.detonate = lambda sample, cfg, adb, host, **kw: seen.update(kw) or "/r"
         cli.config.load = lambda *a: LabConfig()
         cli.config.read_secret = lambda name, dir=None: KS if name == "keystore" else None
-        captured(cli.main, ["detonate", "a" * 64], adb=object())
+        captured(cli.main, ["mod", "lab", "detonate", "a" * 64], adb=object())
         check(seen.get("ks_pass") == KS, f"stored keystore secret reaches detonate: {sorted(seen)}")
         cli.config.read_secret = lambda name, dir=None: None
         seen.clear()
-        captured(cli.main, ["detonate", "a" * 64], adb=object())
+        captured(cli.main, ["mod", "lab", "detonate", "a" * 64], adb=object())
         check("ks_pass" not in seen, "no secret: run.py default applies")
     finally:
         cli.runmod.detonate, cli.config.read_secret, cli.config.load = saved

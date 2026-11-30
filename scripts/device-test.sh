@@ -1480,7 +1480,7 @@ test_mark() {
     info "mark OK - two lines, ts_ns $t1 -> $t2"
 }
 
-# detonate-check: the computer-side lab preflight (`anubee detonate check`) must pass on a set-up lab.
+# detonate-check: the computer-side lab preflight (`anubee mod lab check`) must pass on a set-up lab.
 # Opt-in: it needs the lab Wi-Fi, jail and fakenet, and it sends two probe packets.
 test_detonate_check() {
     echo "=== detonate-check (lab preflight, opt-in) ==="

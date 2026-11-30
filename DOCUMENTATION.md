@@ -2020,7 +2020,7 @@ missing) and exits:
   (and so every tracer record's `ts_ns`), so a mark lines up with tracer output
   with no conversion.
 - **Quiet.** Userspace only, no BPF object, nothing written into any target.
-- **Label convention** (written by `anubee detonate`, see §8.5): `launch`,
+- **Label convention** (written by `anubee mod lab detonate`, see §8.5): `launch`,
   `grant-begin:<kind>`, `grant-end:<kind>`, `stop`. The label is JSON-escaped and
   otherwise opaque.
 - **Exit codes.** 0 written, 2 usage error (missing label/`--file`, or a label
@@ -2272,7 +2272,7 @@ flowchart LR
 
 ---
 
-## 8.5 `anubee detonate` (host-side Python, `tools/detonate`)
+## 8.5 `anubee mod lab` (host-side Python, `tools/detonate`)
 
 `tools/detonate/anubee-cli.py` is a separate, computer-side entry point (Python 3.10+,
 standard library only). It is not the phone binary: it drives the phone over
@@ -2283,7 +2283,7 @@ does not own (`anubee mod ...`, `anubee lib ...`) is forwarded to the phone's
 detectability firewall is untouched: the tracer it starts is the stealthy
 `triage` bundle.
 
-Commands, all under `anubee detonate`: `setup`, `check`, `report RUN_DIR`,
+Commands, all under `anubee mod lab`: `setup`, `check`, `detonate SAMPLE`, `report RUN_DIR`,
 `clean [--discard]`, `relearn [PKG...]`, `batch` (reserved: prints that it
 arrives in a later version, exit 2) and `SAMPLE [--family NAME] [--minutes N]
 [--no-grant]`. The reserved words are matched before the sample is looked at, so
@@ -2404,7 +2404,7 @@ address; HTTP and other plain TCP get a fixed reply; TLS is logged by server nam
 deadlines everything it reads, and writes JSONL (`~/anubee-lab/fakenet.jsonl`).
 Each run keeps only the slice added during the run as `fakenet.jsonl`.
 
-### 8.5.3 Preflight (`anubee detonate check`)
+### 8.5.3 Preflight (`anubee mod lab check`)
 
 Fails closed: an empty, unparseable or ambiguous answer counts as unsafe. A
 detonation and `relearn` start with it; `setup` runs it after the Wi-Fi join;

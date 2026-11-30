@@ -248,12 +248,12 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
     try:
         baseline = phonestate.load_baseline(cfg.profile_dir)
     except ValueError as e:
-        raise DetonateFailed(4, f"{e}: run anubee detonate setup first")
+        raise DetonateFailed(4, f"{e}: run anubee mod lab setup first")
     if baseline is None:
-        raise DetonateFailed(4, "no clean-phone baseline: run anubee detonate setup first")
+        raise DetonateFailed(4, "no clean-phone baseline: run anubee mod lab setup first")
     clean, issues = phonestate.is_clean(adb, baseline)
     if not clean:
-        raise DetonateFailed(4, "the phone is not clean (" + "; ".join(issues) + "): run anubee detonate clean")
+        raise DetonateFailed(4, "the phone is not clean (" + "; ".join(issues) + "): run anubee mod lab clean")
     left = adb.su(f"test -e {q(dev + '/run.jsonl')} && echo y || echo n").strip()
     if left != "n":
         raise DetonateFailed(4, f"{dev} on the phone " + ("still holds an earlier run: collect or remove it first"

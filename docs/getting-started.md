@@ -42,16 +42,23 @@ the committed `vmlinux.h`, see *Regenerating `vmlinux.h`* in `../DOCUMENTATION.m
 ```sh
 ./scripts/deploy.sh          # adb push build/anubee + specs to /data/local/tmp
 # or: make push
+make install-cli             # optional: symlink host CLI to ~/.local/bin/anubee
 ```
 
 ## Run your first trace
 
 ```sh
-# Stealthy: every syscall com.example.app's librasp.so makes:
+# Using the host CLI (after `make install-cli`):
+anubee syscalls -P com.example.app -l librasp.so -o /data/local/tmp/trace.jsonl
+adb pull /data/local/tmp/trace.jsonl
+
+# Or directly via adb shell:
 adb shell "su -c '/data/local/tmp/anubee syscalls -P com.example.app -l librasp.so \
                    -o /data/local/tmp/trace.jsonl'"
 adb pull /data/local/tmp/trace.jsonl
 ```
+
+> **Note:** When using the host `anubee` CLI for forwarded phone commands (`syscalls`, `funcs`, `lib`, `dump`, `correlate`, `trace`, `mod`), `-o <path>` and `-F <spec>` still refer to **on-phone paths** (e.g. `/data/local/tmp/...`).
 
 That's the injectionless engine, safe to start with. For the full engine
 picture (which one to use when, and every flag) see [`engines.md`](engines.md).

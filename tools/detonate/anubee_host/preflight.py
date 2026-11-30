@@ -1,4 +1,4 @@
-"""Preflight safety gate for `anubee detonate check`.
+"""Preflight safety gate for `anubee mod lab check`.
 
 Fails closed: anything unparseable, empty or ambiguous counts as unsafe.
 Parsers are pure; the phone is reached only through the Adb seam and the
@@ -232,7 +232,7 @@ def no_uplink(adb, cfg: LabConfig, host) -> Check:
     out through any connection with internet whatever the hotspot shares from, so its settings prove nothing.
     Router mode also needs the attestation stored by setup. Internet found: a Windows hotspot is stopped."""
     if cfg.hotspot_mode == "router" and not cfg.router_attested:
-        return Check("no uplink", False, "router mode needs the no-WAN attestation: run anubee detonate setup")
+        return Check("no uplink", False, "router mode needs the no-WAN attestation: run anubee mod lab setup")
     free, lines = parse_probe(adb.su(f"sh {JAIL_SCRIPT} probe; echo __probe=$?"))
     if free is True:
         return Check("no uplink", True, "test traffic to the internet, let through the jail, got no answer")
@@ -334,10 +334,10 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
 
     def wifi():
         if not cfg.ssid:
-            return Check("wifi", False, "no lab SSID configured: run anubee detonate setup")
+            return Check("wifi", False, "no lab SSID configured: run anubee mod lab setup")
         if wifi_ssid(adb.shell("dumpsys wifi")) == cfg.ssid:
             return Check("wifi", True, f"on {cfg.ssid}")
-        return Check("wifi", False, f"phone is not on the lab Wi-Fi {cfg.ssid}; run anubee detonate setup")
+        return Check("wifi", False, f"phone is not on the lab Wi-Fi {cfg.ssid}; run anubee mod lab setup")
     add(_guard("wifi", wifi))
 
     def route():
@@ -349,9 +349,9 @@ def run_checks(adb, cfg: LabConfig, host) -> list[Check]:
 
     def jail():
         if adb.su(f"test -e {OFF_FLAG} && echo OFF").strip():
-            return Check("jail", False, "jail is switched off (off-flag set): run anubee detonate setup")
+            return Check("jail", False, "jail is switched off (off-flag set): run anubee mod lab setup")
         if adb.su(f"sh {JAIL_SCRIPT} check && echo JAIL_OK").strip() != "JAIL_OK":
-            return Check("jail", False, "jail missing, incomplete or not first: run anubee detonate setup")
+            return Check("jail", False, "jail missing, incomplete or not first: run anubee mod lab setup")
         return Check("jail", True, "applied, first in chain, no off-flag")
     jail_ok = add(_guard("jail", jail))
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Self-asserting tests for the preflight safety gate (anubee detonate check).
+# Self-asserting tests for the preflight safety gate (anubee mod lab check).
 # Run: python3 tools/detonate/test_preflight.py  (no pytest dependency)
 # Never touches adb, powershell or a real fakenet: FakeAdb + a fake host only.
 import contextlib
@@ -275,7 +275,7 @@ def test_wrong_ssid_is_fatal_and_never_connects():
     other = ("shell", r"dumpsys wifi", cap("dumpsys_wifi_other.txt"))
     adb = adb_with(wifi=other)
     rc, out, _ = run(adb)
-    check(rc != 0 and "phone is not on the lab Wi-Fi labnet; run anubee detonate setup" in out, f"message:\n{out}")
+    check(rc != 0 and "phone is not on the lab Wi-Fi labnet; run anubee mod lab setup" in out, f"message:\n{out}")
     check(not any("connect-network" in c for _, c in adb.calls), "no connect attempt")
     with tempfile.TemporaryDirectory() as d:
         store_secret("hotspot", SECRET, dir=d)
@@ -292,7 +292,7 @@ def test_wrong_ssid_is_fatal_and_never_connects():
 def test_refuses_when_jail_off_flag_set():
     adb = adb_with(offflag=("su", r"test -e \S*/off", "OFF\n"))
     rc, out, _ = run(adb)
-    check(rc != 0 and "[FAIL] jail" in out and "anubee detonate setup" in out, f"off flag refused:\n{out}")
+    check(rc != 0 and "[FAIL] jail" in out and "anubee mod lab setup" in out, f"off flag refused:\n{out}")
     check(not any("rm " in c or "lab-net.sh on" in c or "lab-net.sh off" in c for _, c in adb.calls),
           "preflight never removes the flag or applies/removes the jail")
     check(not any("nc 93" in c or "ping" in c for _, c in adb.calls), "no active probe when the jail is not verified")

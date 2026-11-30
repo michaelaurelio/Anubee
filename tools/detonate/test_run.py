@@ -270,7 +270,7 @@ def test_refuses_dirty_phone():
     with tempfile.TemporaryDirectory() as d:
         w = World(d, packages={"package:com.android.chrome", "package:evil.extra"})
         rd, err, _ = w.go()
-        check(isinstance(err, run.DetonateFailed) and err.code == 4 and "detonate clean" in str(err), f"exit 4: {err}")
+        check(isinstance(err, run.DetonateFailed) and err.code == 4 and "mod lab clean" in str(err), f"exit 4: {err}")
         check(not any("pm install" in c for c in w.cmds()) and not w.phone.calls_of("exec_in"), "no install call")
         check(w.rundirs() == [], "no run dir")
 
@@ -280,7 +280,7 @@ def test_refuses_without_baseline():
         w = World(d)
         os.unlink(Path(w.cfg.profile_dir) / "baseline-state.json")
         rd, err, _ = w.go()
-        check(isinstance(err, run.DetonateFailed) and err.code == 4 and "anubee detonate setup first" in str(err), f"{err}")
+        check(isinstance(err, run.DetonateFailed) and err.code == 4 and "anubee mod lab setup first" in str(err), f"{err}")
         check(w.phone.calls == [], "no phone calls at all")
 
 

@@ -244,7 +244,7 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         clean, issues = phonestate.is_clean(adb, baseline)
         if not clean:
             print("setup: the phone differs from the stored baseline (" + "; ".join(issues) +
-                  "); not joining Wi-Fi. Run anubee detonate clean first.", file=sys.stderr)
+                  "); not joining Wi-Fi. Run anubee mod lab clean first.", file=sys.stderr)
             return 1
     # 7. hotspot, credential, join
     _say(f"starting {mode} hotspot...")
@@ -299,7 +299,7 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
     # 11. relearn
     if _yes(ask("Run relearn now (trace a few preinstalled apps for the device noise layer)? [y/N] ")):
         return (relearn or relearn_main)(cfg, adb, host, None)
-    _say("setup done; run anubee detonate check, then anubee detonate SAMPLE")
+    _say("setup done; run anubee mod lab check, then anubee mod lab detonate SAMPLE")
     return 0
 
 
@@ -390,15 +390,15 @@ def relearn_main(cfg, adb, host, apps=None, *, clock=None, check=check_main) -> 
         print(f"relearn: {e}", file=sys.stderr)
         return 4
     if baseline is None:
-        print("relearn: no clean-phone baseline: run anubee detonate setup first", file=sys.stderr)
+        print("relearn: no clean-phone baseline: run anubee mod lab setup first", file=sys.stderr)
         return 4
     clean, issues = phonestate.is_clean(adb, baseline)
     if not clean:
-        print("relearn: the phone is not clean (" + "; ".join(issues) + "): run anubee detonate clean", file=sys.stderr)
+        print("relearn: the phone is not clean (" + "; ".join(issues) + "): run anubee mod lab clean", file=sys.stderr)
         return 4
     left = adb.su(f"test -e {sh_quote(cfg.dev_dir + '/run.jsonl')} && echo y || echo n").strip()
     if left != "n":
-        print(f"relearn: {cfg.dev_dir} on the phone holds an earlier run or could not be checked: run anubee detonate clean",
+        print(f"relearn: {cfg.dev_dir} on the phone holds an earlier run or could not be checked: run anubee mod lab clean",
               file=sys.stderr)
         return 4
     picks = list(apps) if apps else _launcher_apps(adb)[:RELEARN_APPS]
@@ -597,7 +597,7 @@ def clean_main(cfg, adb, ask=input, *, discard=False, clock=None) -> int:
         return _clean(cfg, adb, ask, discard, clock or SystemClock())
     except Exception as e:  # noqa: BLE001
         print(f"clean: stopped by an error ({type(e).__name__}: {e}); the phone state is unknown, "
-              "run anubee detonate clean again", file=sys.stderr)
+              "run anubee mod lab clean again", file=sys.stderr)
         return 5
 
 
@@ -615,7 +615,7 @@ def _clean(cfg, adb, ask, discard, clock) -> int:
         print(f"clean: {e}", file=sys.stderr)
         return 1
     if baseline is None:
-        print("clean: no clean-phone baseline: run anubee detonate setup first", file=sys.stderr)
+        print("clean: no clean-phone baseline: run anubee mod lab setup first", file=sys.stderr)
         return 1
     if adb.state() != "device":
         print("clean: the phone is not reachable over adb (state is not 'device')", file=sys.stderr)
@@ -689,7 +689,7 @@ def _clean(cfg, adb, ask, discard, clock) -> int:
             else:
                 warnings.append("the phone did not come back after the reboot")
         else:
-            print("clean: reboot required: reboot the phone, then run anubee detonate clean again", file=sys.stderr)
+            print("clean: reboot required: reboot the phone, then run anubee mod lab clean again", file=sys.stderr)
     if have == "y" or discard:
         remove_work_dir(adb, cfg, warnings, tracer_launched=False)
     for w in warnings:

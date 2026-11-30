@@ -1468,8 +1468,8 @@ test_mark() {
     echo "=== mark (lab-action marker, no BPF) ==="
     local f="/data/local/tmp/anubee_mark.jsonl" out
     adb shell "su -c 'rm -f $f'" >/dev/null 2>&1
-    adb shell "su -c '$DEVICE_PATH mark launch --file $f'" >/dev/null 2>&1 || fail "mark: first call failed"
-    adb shell "su -c '$DEVICE_PATH mark launch --file $f'" >/dev/null 2>&1 || fail "mark: second call failed"
+    adb shell "su -c '$DEVICE_PATH mod mark launch --file $f'" >/dev/null 2>&1 || fail "mark: first call failed"
+    adb shell "su -c '$DEVICE_PATH mod mark launch --file $f'" >/dev/null 2>&1 || fail "mark: second call failed"
     out="$(adb shell "su -c 'cat $f; rm -f $f'" | tr -d '\r')"
     [ "$(grep -cE '^\{"type":"lab_mark","ts_ns":[0-9]+,"label":"launch"\}$' <<<"$out")" = "2" ] \
         || { echo "$out" >&2; fail "mark: expected two lab_mark lines"; }

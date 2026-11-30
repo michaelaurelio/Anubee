@@ -348,7 +348,7 @@ def _trace_app(adb, cfg, pkg, run_dir: Path, tmp: Path, clock, warnings) -> bool
         clock.sleep(2)
         act = adb.shell("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "
                         f"{q(pkg)} | tail -1").strip().splitlines()
-        adb.su(phone_cmd(["mark", "launch", "--file", marks], anubee=cfg.anubee_path))
+        adb.su(phone_cmd(["mod", "mark", "launch", "--file", marks], anubee=cfg.anubee_path))
         adb.shell(f"am start -n {q(act[-1].strip())}")
         clock.sleep(RELEARN_SECONDS)
     except Exception as e:  # noqa: BLE001

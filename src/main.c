@@ -71,7 +71,7 @@ int main(int argc, char **argv)
 	// argp_program_version, leaving glibc's weak NULL fallback and a broken
 	// --version. Print "anubee <subcommand>" and exit; guard on the known-name set
 	// so "anubee bogus --version" still falls through to the "unknown command" error.
-	static const char *known[] = { "syscalls","funcs","lib","dump","correlate","trace","mod","mark" };
+	static const char *known[] = { "syscalls","funcs","lib","dump","correlate","trace","mod" };
 	for (int k = 0; k < (int)(sizeof(known)/sizeof(known[0])); k++) {
 		if (strcmp(cmd, known[k])) continue;
 		for (int i = 2; i < argc; i++) {
@@ -99,8 +99,6 @@ int main(int argc, char **argv)
 		return cmd_trace(argc - 1, argv + 1);
 	if (!strcmp(cmd, "mod"))
 		return cmd_mod(argc - 1, argv + 1);
-	if (!strcmp(cmd, "mark"))
-		return cmd_mark(argc - 1, argv + 1);
 
 	fprintf(stderr, "%s: unknown command '%s'\n\n", argv[0], cmd);
 	usage(argv[0]);

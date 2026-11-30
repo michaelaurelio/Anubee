@@ -146,7 +146,7 @@ def make_phone(**over):
         ("su", r"test -d .*payloads", lambda c: "y\n" if st["payloads"] else "n\n"),
         ("su", r"find .*payloads.* -type f", lambda c: f"{len(st['payloads'])}\n"),
         ("su", r"tail -n 5", "tail\n"),
-        ("su", r"'/data/local/tmp/anubee' 'mark'", ""),
+        ("su", r"'/data/local/tmp/anubee' 'mod' 'mark'", ""),
         ("su", r"rm -rf", lambda c: st.update(files={}) or ""),
         ("exec_in", r"s\.apk", 0),
         ("exec_in", r"go\.sh", 0),

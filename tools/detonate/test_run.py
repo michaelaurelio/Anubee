@@ -88,7 +88,7 @@ class World:
 
 
 def marks_in(cmds):
-    return [re.search(r"'mark' '([^']*)'", c).group(1) for c in cmds if "'mark'" in c]
+    return [re.search(r"'mod' 'mark' '([^']*)'", c).group(1) for c in cmds if "'mod' 'mark'" in c]
 
 
 def test_happy_path_and_phone_command_order():
@@ -132,9 +132,9 @@ def test_marks_wrap_every_action():
         text = [c for _, c in w.phone.calls]
         for i, c in enumerate(text):
             if "am start" in c:
-                check("'mark' 'launch'" in text[i - 1], f"launch mark right before am start: {text[i-1]}")
+                check("'mod' 'mark' 'launch'" in text[i - 1], f"launch mark right before am start: {text[i-1]}")
             if "kill -INT" in c:
-                check("'mark' 'stop'" in c and c.index("'mark' 'stop'") < c.index("kill -INT"),
+                check("'mod' 'mark' 'stop'" in c and c.index("'mod' 'mark' 'stop'") < c.index("kill -INT"),
                       "stop mark comes right before SIGINT in the same phone command")
         for k in ("overlay", "storage", "runtime", "notif", "a11y"):
             b = next(i for i, c in enumerate(text) if f"'grant-begin:{k}'" in c)
@@ -142,7 +142,7 @@ def test_marks_wrap_every_action():
             check(e > b + 0 and (e - b >= 1), f"grant {k} wrapped")
         check(any("pm grant" in c and "READ_SMS" in c for c in text) and any("allow_listener" in c for c in text)
               and any("accessibility_enabled 1" in c for c in text), "grants executed")
-        check(all("'--file' '/data/local/tmp/lab/run.jsonl.marks'" in c for c in text if "'mark'" in c), "marks go to the marks file")
+        check(all("'--file' '/data/local/tmp/lab/run.jsonl.marks'" in c for c in text if "'mod' 'mark'" in c), "marks go to the marks file")
 
 
 def test_no_grant_flag():

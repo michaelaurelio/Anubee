@@ -894,7 +894,7 @@ def test_stop_tracer_checks_comm_before_signalling():
     f.st.update(alive=True, started=True, comm="other")      # the pidfile's pid now belongs to something else
     stuck = runmod.stop_tracer(f, cfg, Clock())
     sig = [c for c in f.calls_of("su") if "kill -INT" in c and "/proc/" in c]
-    check(len(sig) == 1 and sig[0].index("/proc/$p/comm") < sig[0].index("'mark' 'stop'") < sig[0].index("kill -INT"),
+    check(len(sig) == 1 and sig[0].index("/proc/$p/comm") < sig[0].index("'mod' 'mark' 'stop'") < sig[0].index("kill -INT"),
           f"one command: comm check, then mark, then kill: {sig}")
     check("= anubee" in sig[0], "compares comm to anubee")
     check(f.st["alive"] and stuck, "stale pidfile: nothing signalled, pidof decides (still running -> stuck)")

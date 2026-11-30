@@ -120,7 +120,7 @@ def stop_tracer(adb, cfg, clock) -> bool:
     Without a valid pidfile the pidof check alone decides. True = stuck: anything but a clear 'none'."""
     q = sh_quote
     pidfile = q(cfg.dev_dir + "/anubee.pid")
-    mark = phone_cmd(["mark", "stop", "--file", f"{cfg.dev_dir}/run.jsonl.marks"], anubee=cfg.anubee_path)
+    mark = phone_cmd(["mod", "mark", "stop", "--file", f"{cfg.dev_dir}/run.jsonl.marks"], anubee=cfg.anubee_path)
     sent = adb.su(f'p=$(cat {pidfile} 2>/dev/null); if [ -n "$p" ] && [ "$(cat /proc/$p/comm 2>/dev/null)" = anubee ]; '
                   f'then {mark}; kill -INT "$p"; echo y; else echo n; fi').strip()
     if sent == "y":
@@ -313,7 +313,7 @@ def _detonate(sample, cfg, adb, host, minutes, grant, family, clock, runner, ope
         marks_path = f"{dev}/run.jsonl.marks"
 
         def mark(label):
-            adb.su(phone_cmd(["mark", label, "--file", marks_path], anubee=cfg.anubee_path))
+            adb.su(phone_cmd(["mod", "mark", label, "--file", marks_path], anubee=cfg.anubee_path))
 
         def launch():
             pkg = st["pkg"]

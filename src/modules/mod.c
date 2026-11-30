@@ -14,6 +14,7 @@
 #include "common/capabilities.h"
 #include "common/coverage.h"
 #include "common/emit.h"
+#include "common/lab_mark.h"
 #include "common/launch.h"
 #include "common/runtime.h"
 #include "common/engine_args.h"
@@ -221,6 +222,8 @@ static void mod_tick(void *ctx)
 
 int cmd_mod(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "mark"))
+        return cmd_mark(argc - 1, argv + 1);
     // MT2/MT3: bare `anubee mod`, `anubee mod --list`, and `anubee mod --help` used
     // to give no reliable indication of what NAME can be (main.c's usage text
     // claims --help lists analyzers, but argp has no visibility into

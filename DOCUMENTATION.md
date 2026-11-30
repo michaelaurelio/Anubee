@@ -2003,9 +2003,9 @@ Design points worth knowing:
 - **`-q` does not suppress it.** `-q` governs per-event *stdout*; this is
   operational status on *stderr*.
 
-### 7.7 Lab markers (internal `mark` helper)
+### 7.7 Lab markers (internal `mod mark` helper)
 
-`anubee mark <label> --file PATH` appends one JSON line to PATH (created 0644 if
+`anubee mod mark <label> --file PATH` appends one JSON line to PATH (created 0644 if
 missing) and exits:
 
 ```json

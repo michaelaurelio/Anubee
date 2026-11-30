@@ -71,7 +71,7 @@ an `anubee mod` run as one self-contained HTML page: the sample's steps in
 time order, the lab's actions told apart, IOCs and the run's limits.
 
 ```sh
-python3 tools/anubee-mcp/mod_findings.py report noise.json run.jsonl --html run.html \
+python3 tools/mod-view/mod_findings.py report noise.json run.jsonl --html run.html \
         [--marks run.marks] [--meta meta.txt] [--badging badging.txt] [--apk sample.apk]
 ```
 

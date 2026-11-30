@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 // "What's new" findings core of the mod run view: a line-for-line port of
-// tools/anubee-mcp/mod_findings.py, kept in step with it by the shared
+// tools/mod-view/mod_findings.py, kept in step with it by the shared
 // fixtures under testdata/. Plain script: defines the AnubeeModView global in
 // a browser and sets module.exports under Node.
 var AnubeeModView = (function () {
@@ -78,7 +78,7 @@ var AnubeeModView = (function () {
   }
 
   // ---- meta.txt / `aapt dump badging` parsers: the same answers as the Python
-  // parse_meta / parse_badging (tools/anubee-mcp/mod_findings.py), quirks included.
+  // parse_meta / parse_badging (tools/mod-view/mod_findings.py), quirks included.
   // Python's str.strip() and splitlines() know more whitespace/line breaks than
   // JS's trim() and split(), so both are spelled out.
   var PY_SPACE = '\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';

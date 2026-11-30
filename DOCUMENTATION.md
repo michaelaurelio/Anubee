@@ -2128,7 +2128,7 @@ flowchart LR
     T --> B["model.js buildView:<br/>steps, actors, wording,<br/>IOCs, limits"]
     B --> V["render.js renderView"]
     V --> H["one HTML file"]
-    B --> D["Anubee Desktop Run tab<br/>(same model.js)"]
+    B --> D["Anubee Desktop Mod tab<br/>(same model.js)"]
 ```
 
 - **Anubee Desktop.** Desktop loads `tools/mod-view/` directly from the

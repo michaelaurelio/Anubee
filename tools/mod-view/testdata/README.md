@@ -4,7 +4,7 @@ A synthetic `anubee mod` run modelled on a real banking-trojan lab run.
 Package `com.example.sample`, suspected C2 `203.0.113.5:3434`. Times below are
 seconds after T0 (the first record). The fixture is shared ground truth for the
 view's tests; the Python findings view must give `expected-findings.json` too
-(`tools/anubee-mcp/test_mod_findings.py`).
+(`tools/mod-view/test_mod_findings.py`).
 
 Files: `sample-run.jsonl` (records), `sample-run.marks` (lab marks, same clock),
 `profile.json` (version-1 noise profile), `expected-findings.json` (Python's

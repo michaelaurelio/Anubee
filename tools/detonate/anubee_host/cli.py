@@ -159,7 +159,7 @@ def forward(args, adb) -> int:
 
 def forward_live(args, *, runner=subprocess.run, isatty=None) -> int:
     """Run the phone's anubee interactively: live stdout/stderr, no timeout, Ctrl-C forwarded via PTY."""
-    tty = sys.stdin.isatty() if isatty is None else isatty
+    tty = (sys.stdin.isatty() and sys.stdout.isatty()) if isatty is None else isatty
     argv = ["adb", "shell"] + (["-t"] if tty else []) + ["su -c " + sh_quote(phone_cmd(args))]
     try:
         return runner(argv).returncode

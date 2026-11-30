@@ -65,11 +65,11 @@ def _jail_on(adb) -> bool:
 
 def _push(adb, data: bytes, dest, mode="644"):
     tmp = f"{dest}.tmp"
-    rc = adb.exec_in("su -c " + sh_quote(
-        f"cat > {sh_quote(tmp)} && chmod {mode} {sh_quote(tmp)} && mv -f {sh_quote(tmp)} {sh_quote(dest)}"),
-                     io.BytesIO(data))
+    rc = adb.exec_in("su -c " + sh_quote(f"cat > {sh_quote(tmp)}"), io.BytesIO(data))
     if rc != 0:
         raise RuntimeError(f"could not write {dest} on the phone: {getattr(adb, 'last_error', '')}")
+    if adb.su(f"chmod {mode} {sh_quote(tmp)} && mv -f {sh_quote(tmp)} {sh_quote(dest)} && echo OK").strip() != "OK":
+        raise RuntimeError(f"could not install {dest} on the phone")
 
 
 def _drop_stale_cred(adb, who):

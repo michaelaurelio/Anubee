@@ -110,6 +110,7 @@ def setup_phone(**over):
         ("su", r"test -e .*hotspot\.cred", lambda c: "y\n" if st.get("cred") else "n\n"),
         ("su", r"rm -f .*(off|hotspot\.cred)", ""),
         ("su", r"cat .*hotspot\.cred", ""),
+        ("su", r"^chmod \d+ .* && mv -f ", "OK\n"),
         ("exec_in", r"cat > ", 0),
     ]
     return f

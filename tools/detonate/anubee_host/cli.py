@@ -14,10 +14,10 @@ HELP_TEXT = ("anubee (host CLI) — runs 'mod lab' on your PC and forwards other
 RESERVED = ("setup", "check", "detonate", "report", "clean", "relearn", "batch")
 COMMANDS = ("anubee mod lab setup                  one-time lab install: jail, baseline, Wi-Fi join\n"
             "anubee mod lab check                  verify the lab is isolated\n"
-            "anubee mod lab detonate SAMPLE        run one sample (.apk/.zip path, or 64-hex sha256 cached in ~/anubee-lab/samples/)\n"
-            "anubee mod lab report RUN_DIR         rebuild a run's report page\n"
+            "anubee mod lab detonate <sample>      run one sample (.apk/.zip path, or 64-hex sha256 cached in ~/anubee-lab/samples/)\n"
+            "anubee mod lab report <run_dir>       rebuild a run's report page\n"
             "anubee mod lab clean [--discard]      bring the phone back to the clean baseline\n"
-            "anubee mod lab relearn [PKG...]       learn the device noise layer\n"
+            "anubee mod lab relearn [<pkg>...]     learn the device noise layer\n"
             "anubee mod lab batch                  reserved, arrives in a later version\n"
             "anubee <anything else>                forwarded to the anubee on the phone")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -69,17 +69,17 @@ def _clean(args, adb) -> int:
 
 def _report(args, adb) -> int:
     if len(args) != 1:
-        print("usage: anubee mod lab report RUN_DIR", file=sys.stderr)
+        print("usage: anubee mod lab report <run_dir>", file=sys.stderr)
         return 2
     return setupmod.report_main(args[0], config.load())
 
 
 def _usage():
-    print("usage: anubee mod lab COMMAND [args...]")
+    print("usage: anubee mod lab <command> [args...]")
     print("\ncommands:\n  " + COMMANDS.replace("\n", "\n  "))
-    print("\nSAMPLE is a path to a .apk/.zip, or a 64-hex sha256 cached in ~/anubee-lab/samples/"
+    print("\n<sample> is a path to a .apk/.zip, or a 64-hex sha256 cached in ~/anubee-lab/samples/"
           " (hash lookup requires a MalwareBazaar key/cache; pass a file path if you have a local file)."
-          "\n--family is optional (defaults to 'unknown' when the malware family is not yet known).")
+          "\n--family <name> is optional (defaults to 'unknown' when the malware family is not yet known).")
     print("\nexit codes: 0 ok; 2 usage or sample refused; 3 preflight failed; 4 phone not clean or not ready"
           " before the run;\n  5 phone not clean after cleanup; 6 collect failed (run kept on the phone,"
           " sample disabled);\n  7 run error; 130 interrupted (stopped, collected and cleaned)."

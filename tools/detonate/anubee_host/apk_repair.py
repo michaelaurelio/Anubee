@@ -37,7 +37,7 @@ def repair(src, dst) -> int:
 
 def main(argv) -> int:
     if len(argv) != 2:
-        print("usage: apk_repair IN.apk OUT.apk", file=sys.stderr)
+        print("usage: apk_repair <in.apk> <out.apk>", file=sys.stderr)
         return 2
     try:
         n = repair(argv[0], argv[1])

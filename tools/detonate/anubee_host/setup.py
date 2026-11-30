@@ -275,10 +275,14 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         print("[setup] root/hook tools a sample could look for are installed on this phone (giveaways):")
         for h in hits:
             print(f"  {h}")
+        print("setup: samples often stay dormant or exit if they detect root/hook apps. "
+              "Recommended: N (remove or hide them first for maximum results), or y to continue anyway.")
         if not _yes(ask("Continue with these installed? [y/N] ")):
             print("setup: stopped by you; the jail and baseline are in place", file=sys.stderr)
             return 1
     # 10. optional secrets
+    print("setup: the lab keystore re-signs repaired/unsigned APKs so Android will install them "
+          "(anubee creates one with a default password if you skip this). Recommended: N unless you want a custom password.")
     if _yes(ask("Set a keystore password for re-signing samples? [y/N] ")):
         pw = getpass("keystore password (not shown): ")
         if pw:
@@ -287,6 +291,8 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
                       "delete the keystore and re-run setup to create one with a new password", file=sys.stderr)
             else:
                 config.store_secret("keystore", pw, cfg.profile_dir)
+    print("setup: only needed if you want to fetch samples by 64-hex sha256 from MalwareBazaar "
+          "(not needed for local .apk/.zip files). Recommended: N unless you pull by hash.")
     if _yes(ask("Store a MalwareBazaar key? [y/N] ")):
         key = getpass("MalwareBazaar key (not shown): ")
         if key:
@@ -297,9 +303,11 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
               "cannot be re-signed until it exists", file=sys.stderr)
         return 1
     # 11. relearn
+    print("setup: relearn traces a few preinstalled apps (~6 min) to learn this phone's normal noise "
+          "so reports highlight only real sample behavior. Recommended: y for best results (can also be run later).")
     if _yes(ask("Run relearn now (trace a few preinstalled apps for the device noise layer)? [y/N] ")):
         return (relearn or relearn_main)(cfg, adb, host, None)
-    _say("setup done; run anubee mod lab check, then anubee mod lab detonate SAMPLE")
+    _say("setup done; run anubee mod lab check, then anubee mod lab detonate <sample>")
     return 0
 
 
@@ -678,7 +686,8 @@ def _clean(cfg, adb, ask, discard, clock) -> int:
     if via_dpm:
         _uninstall_added(adb, baseline, warnings)
     if edited:
-        print("clean: a reboot is required before the device admin(s) are gone and the sample can be uninstalled.")
+        print("clean: a reboot is required so Android clears the removed device admin(s) and the sample can be uninstalled. "
+              "Recommended: y.")
         if _yes(ask("Reboot the phone now (adb reboot)? [y/N] ")):
             adb.su("reboot")
             if _wait_boot(adb, clock):

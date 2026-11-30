@@ -2283,16 +2283,12 @@ does not own (`anubee mod ...`, `anubee lib ...`) is forwarded to the phone's
 detectability firewall is untouched: the tracer it starts is the stealthy
 `triage` bundle.
 
-Commands, all under `anubee mod lab`: `setup`, `check`, `detonate SAMPLE`, `report RUN_DIR`,
-`clean [--discard]`, `relearn [PKG...]`, `batch` (reserved: prints that it
-arrives in a later version, exit 2) and `SAMPLE [--family NAME] [--minutes N]
-[--no-grant]`. The reserved words are matched before the sample is looked at, so
-a file named `check` in the working directory is never taken for a sample (give
-it a path, `./check`, if it really is one). An unknown or abbreviated option is a
-usage error (exit 2). Any top-level word other than `detonate`, including
-`check` and `setup`, is forwarded to the phone's `anubee`. A sample is a path to
-an APK or an archive, or a 64-hex sha256 resolved to
-`~/anubee-lab/samples/<sha256>.zip`.
+Commands, all under `anubee mod lab`: `setup`, `check`, `detonate <sample> [--family <name>]
+[--minutes <n>] [--no-grant]`, `report <run_dir>`, `clean [--discard]`, `relearn [<pkg>...]`,
+and `batch` (reserved: prints that it arrives in a later version, exit 2). An unknown or
+abbreviated option is a usage error (exit 2). Any command other than `anubee mod lab ...`
+is forwarded to the phone's `anubee`. A sample is a path to an APK or an archive, or a
+64-hex sha256 resolved to `~/anubee-lab/samples/<sha256>.zip`.
 
 ### 8.5.1 One run
 

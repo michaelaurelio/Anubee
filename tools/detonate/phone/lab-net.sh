@@ -265,7 +265,8 @@ case "$1" in
         rm -f $OFF_FLAG
         on || { echo "lab-net: on FAILED, jail not fully applied" >&2; exit 1; }
         status ;;
-    check) check ;;
+    check) lock || exit 1
+           check ;;
     probe) lock || exit 1
            probe; exit $? ;;
     reapply) # watchdog entry: under the lock, re-check the off flag, then fix a broken jail

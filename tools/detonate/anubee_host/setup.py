@@ -64,7 +64,9 @@ def _jail_on(adb) -> bool:
 
 
 def _push(adb, data: bytes, dest, mode="644"):
-    rc = adb.exec_in("su -c " + sh_quote(f"cat > {sh_quote(dest)} && chmod {mode} {sh_quote(dest)}"),
+    tmp = f"{dest}.tmp"
+    rc = adb.exec_in("su -c " + sh_quote(
+        f"cat > {sh_quote(tmp)} && chmod {mode} {sh_quote(tmp)} && mv -f {sh_quote(tmp)} {sh_quote(dest)}"),
                      io.BytesIO(data))
     if rc != 0:
         raise RuntimeError(f"could not write {dest} on the phone: {getattr(adb, 'last_error', '')}")
@@ -200,7 +202,7 @@ def setup_main(cfg, adb, host, ask=input, *, getpass=getpass_mod.getpass, which=
         _push(adb, boot, HOOK_PATH, "755")
         # run the watchdog now (detached: su stays attached to its child otherwise)
         # only if none runs ('[l]' keeps pgrep from matching its own shell); never the boot-time lock reset
-        pg = adb.su("pgrep -f '[l]ab-net-boot.sh' || echo none").strip()
+        pg = adb.su("pgrep -f '[l]ab-net-boot.sh|[a]nubee-lab-net.sh' || echo none").strip()
         if not (pg == "none" or re.fullmatch(r"\d+(\s+\d+)*", pg)):
             print(f"setup: warning: could not tell whether the jail watchdog is running (pgrep said {pg[:60]!r}); "
                   "not starting a second one", file=sys.stderr)
